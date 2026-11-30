@@ -114,7 +114,7 @@ def register_api(app, services):
     def comments(c,u,b,task_id):
         tid=int(task_id.split('/')[-1])
         if not can_task(c,u,tid): return respond({'error':'Sin acceso'},403)
-        return respond([dict(x) for x in c.execute('SELECT cm.*,COALESCE(u.name,"Usuario eliminado") AS author FROM comments cm LEFT JOIN users u ON u.id=cm.user_id WHERE task_id=? ORDER BY cm.id',(tid,))])
+        return respond([{**dict(x), 'body_html': comment_routes.sanitize_description(x['body'])} for x in c.execute('SELECT cm.*,COALESCE(u.name,"Usuario eliminado") AS author FROM comments cm LEFT JOIN users u ON u.id=cm.user_id WHERE task_id=? ORDER BY cm.id',(tid,))])
 
     @route('/history/<path:task_id>')
     def history(c,u,b,task_id):

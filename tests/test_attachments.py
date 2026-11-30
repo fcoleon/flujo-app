@@ -86,6 +86,30 @@ class AttachmentsTest(unittest.TestCase):
         pdf=self.upload(name='file.pdf').json['id']
         self.assertEqual(self.client.get('/api/attachments/'+pdf+'?preview=1').status_code,415)
 
+    def test_markdown_preview_is_rendered_isolated_and_private(self):
+        source=b'# Titulo\n\n**negrita**\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n<script>alert(1)</script>\n\n[mal](javascript:alert(1))'
+        ident=self.upload(content=source,name='notas.MD').json['id']
+        self.s3.get_object.side_effect=lambda **kwargs: {'Body':io.BytesIO(source)}
+        url='/api/attachments/'+ident
+        response=self.client.get(url+'?preview=1')
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.mimetype,'text/html')
+        html=response.get_data(as_text=True)
+        self.assertIn('<h1>Titulo</h1>',html)
+        self.assertIn('<strong>negrita</strong>',html)
+        self.assertIn('<table>',html)
+        self.assertNotIn('<script>',html)
+        self.assertNotIn('href="javascript:',html)
+        self.assertIn("default-src 'none'",response.headers['Content-Security-Policy'])
+        self.assertIn('sandbox',response.headers['Content-Security-Policy'])
+        self.assertEqual(response.headers['Cache-Control'],'private, no-store')
+        other=app.app.test_client();other.set_cookie('session','two')
+        self.assertEqual(other.get(url+'?preview=1').status_code,403)
+        self.assertEqual(app.app.test_client().get(url+'?preview=1').status_code,401)
+        self.assertEqual(self.client.get(url).data,source)
+        self.s3.get_object.side_effect=lambda **kwargs: {'Body':io.BytesIO(b'\xff')}
+        self.assertEqual(self.client.get(url+'?preview=1').status_code,415)
+
     def test_deleting_task_queues_file_and_disabled_storage(self):
         self.upload()
         with app.db() as c:

@@ -266,6 +266,8 @@ select:not([multiple]):not([size]){appearance:none;-webkit-appearance:none;curso
 .attachment-viewer-body img{display:block;height:auto;max-width:none}
 .attachment-viewer-body img.pannable{cursor:grab}
 .attachment-viewer-body img.dragging{cursor:grabbing}
+.attachment-markdown{flex:1;width:100%;min-height:0;border:0;background:#fff}
+.comment-body{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;margin:6px 0;color:#625e6d}.comment-body pre{overflow:auto;background:#f2f0f7;padding:10px}.comment-body a{color:#725bd1}.comment-editor-field{margin:32px 0 10px}
 .brandmark{display:inline-block;flex:none;width:30px;height:30px;background:url('/static/favicon.png') center/contain no-repeat}
 .task-create-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}.task-create-grid label{min-width:0}.task-create-grid .task-create-title{grid-column:1/-1}@media(max-width:600px){.task-create-grid{grid-template-columns:1fr}.task-create-grid .task-create-title{grid-column:auto}}
 .chip .project-chip-info{display:flex;flex-direction:column;min-width:0;gap:2px}.chip .project-chip-info strong{font-size:11px;font-weight:400;line-height:1.25}.chip .project-chip-info small{color:#96939f;font-size:10px;line-height:1.2}

@@ -8,6 +8,8 @@ eval(source.slice(source.indexOf('function attachmentType('),source.indexOf('fun
   assert(attachmentType('archivo')==='Archivo','sin extensión');
   assert(isAttachmentImage('foto.JPEG')&&isAttachmentImage('foto.webp'),'reconoce imágenes');
   assert(!isAttachmentImage('foto.svg')&&!isAttachmentImage('foto.png.html'),'excluye imágenes no admitidas');
+  assert(attachmentType('notas.MD')==='Markdown'&&isAttachmentMarkdown('notas.MD'),'reconoce Markdown');
+  assert(!isAttachmentMarkdown('notas.md.html'),'excluye extensiones falsas');
 `);
 eval(source.slice(source.indexOf('function setupAttachmentPan('),source.indexOf('function viewAttachment('))+`
   let handlers={},classes=new Set(),captured=null;

@@ -789,20 +789,46 @@ function dropStatus(e,index){e.preventDefault();e.stopPropagation();if(statusDra
 
 async function updateActivity(id){let list=$('#activityList');if(!list)return;let history=await api('history/'+id);if(!list.isConnected)return;list.innerHTML=history.map(h=>`<div class="activity">${avatar(h.actor,h.user_id)}<div><strong>${esc(h.actor)}</strong> ${esc(h.message)}<small>${new Date(h.created_at).toLocaleString('es-CL',{dateStyle:'medium',timeStyle:'short'})}</small></div></div>`).join('');collapseActivity(list)}
 
-function renderComments(comments,editable=false){return comments.map(c=>`<div class="comment">${avatar(c.author,c.user_id)}<div class="comment-content"><div class="comment-heading"><span><strong>${esc(c.author)}</strong> <small>${new Date(c.created_at).toLocaleString('es-CL',{dateStyle:'medium',timeStyle:'short'})}</small></span>${editable&&c.user_id===data.user.id?`<button type="button" class="comment-edit-button" onclick="editComment(this,${c.id})">Editar</button>`:''}</div><p class="comment-body">${esc(c.body)}</p></div></div>`).join('')||'<p class="muted">Aún no hay comentarios.</p>'}
+function renderComments(comments,editable=false){return comments.map(c=>`<div class="comment">${avatar(c.author,c.user_id)}<div class="comment-content"><div class="comment-heading"><span><strong>${esc(c.author)}</strong> <small>${new Date(c.created_at).toLocaleString('es-CL',{dateStyle:'medium',timeStyle:'short'})}</small></span>${editable&&c.user_id===data.user.id?`<button type="button" class="comment-edit-button" onclick="editComment(this,${c.id})">Editar</button>`:''}</div><div class="comment-body">${c.body_html??esc(c.body)}</div></div></div>`).join('')||'<p class="muted">Aún no hay comentarios.</p>'}
+function setupCommentEditor(form,html,label){
+  let textarea=form.querySelector('textarea'),field=document.createElement('div');
+  field.className='description-field comment-editor-field';
+  let toolbar=$('#descriptionEditor').previousElementSibling.cloneNode(true);
+  toolbar.setAttribute('aria-label','Formato de comentario');
+  field.appendChild(toolbar);
+  let editor=document.createElement('div');editor.className='description-editor';editor.contentEditable='true';
+  editor.setAttribute('role','textbox');editor.setAttribute('aria-label',label);editor.setAttribute('aria-multiline','true');
+  editor.dataset.placeholder='Escribe un comentario...';editor.innerHTML=html;field.appendChild(editor);
+  if(textarea.parentElement.tagName==='LABEL')textarea.parentElement.replaceWith(field);else textarea.replaceWith(field);
+  let commands={Negrita:['bold'],Cursiva:['italic'],'Lista con viñetas':['insertUnorderedList'],'Lista numerada':['insertOrderedList'],'Bloque de código':['formatBlock','pre']};
+  toolbar.querySelectorAll('button').forEach(button=>{
+    button.removeAttribute('onclick');
+    button.onclick=()=>{let args=commands[button.dataset.tooltip];if(args)formatDescription(args[0],args[1]||null,editor);else addDescriptionLink(null,editor)};
+  });
+  editor.addEventListener('paste',pasteDescription);editor.addEventListener('keydown',descriptionCodeKeydown);
+  return editor;
+}
+function setupCommentForm(id){
+  let form=$('#commentForm'),editor=setupCommentEditor(form,'','Nuevo comentario'),submit=form.querySelector('[type=submit],button.primary');
+  form.onsubmit=async e=>{e.preventDefault();if(!editor.textContent.trim()){editor.focus();return}submit.disabled=true;editor.contentEditable='false';
+    try{await api('comments',{task_id:id,body:editor.innerHTML,format:'html'});editor.innerHTML='';let task=data.tasks.find(t=>t.id===id);if(task){task.comment_count=(task.comment_count||0)+1;$('#task-tab-comentarios').textContent=`Comentarios (${task.comment_count})`;renderBoard()}$('#commentsList').innerHTML=renderComments(await api('comments/'+id),true);toast('Comentario agregado')}
+    catch(err){toast(err.message)}finally{submit.disabled=false;editor.contentEditable='true'}
+  };
+}
 function editComment(button,id){
   const content=button.closest('.comment-content'),body=content.querySelector('.comment-body'),editedTaskId=taskId;
   if(content.querySelector('.comment-edit-form'))return;
   const form=document.createElement('form');form.className='comment-edit-form';
   form.innerHTML='<textarea name="body" aria-label="Editar comentario" rows="3" maxlength="10000" required></textarea><div class="comment-edit-actions"><button type="button" class="outline cancel-button">Cancelar</button><button type="submit" class="primary">Guardar</button></div>';
-  const input=form.elements.body,cancel=form.querySelector('button[type=button]'),save=form.querySelector('button[type=submit]');
-  input.value=body.textContent;body.hidden=true;button.hidden=true;body.after(form);input.focus();input.setSelectionRange(input.value.length,input.value.length);
+  const cancel=form.querySelector('button[type=button]'),save=form.querySelector('button[type=submit]');
+  const input=setupCommentEditor(form,body.innerHTML,'Editar comentario');
+  body.hidden=true;button.hidden=true;body.after(form);input.focus();
   function finish(){form.remove();body.hidden=false;button.hidden=false;button.focus()}
   cancel.onclick=finish;
   form.onkeydown=e=>{if(e.key==='Escape'&&!save.disabled){e.preventDefault();e.stopPropagation();finish()}};
-  form.onsubmit=async e=>{e.preventDefault();if(!input.value.trim()){input.focus();return}input.disabled=cancel.disabled=save.disabled=true;
-    try{let result=await api('comments/update',{id,body:input.value});if(content.isConnected){body.textContent=result.body;finish()}toast('Comentario actualizado');if(taskId===editedTaskId)updateActivity(editedTaskId).catch(()=>{})}
-    catch(err){input.disabled=cancel.disabled=save.disabled=false;toast(err.message);if(content.isConnected)input.focus()}
+  form.onsubmit=async e=>{e.preventDefault();if(!input.textContent.trim()){input.focus();return}input.contentEditable='false';cancel.disabled=save.disabled=true;
+    try{let result=await api('comments/update',{id,body:input.innerHTML,format:'html'});if(content.isConnected){body.innerHTML=result.body_html;finish()}toast('Comentario actualizado');if(taskId===editedTaskId)updateActivity(editedTaskId).catch(()=>{})}
+    catch(err){input.contentEditable='true';cancel.disabled=save.disabled=false;toast(err.message);if(content.isConnected)input.focus()}
   };
 }
 function setupDescriptionCodeCopy(editor){
@@ -819,8 +845,8 @@ function setupDescriptionCodeCopy(editor){
   let changes=new MutationObserver(update),size=new ResizeObserver(update);changes.observe(editor,{childList:true,subtree:true,characterData:true});size.observe(editor);update();
   descriptionCodeCleanup=()=>{changes.disconnect();size.disconnect()};
 }
-function formatDescription(command,value=null){
-  let editor=$('#descriptionEditor');editor.focus();
+function formatDescription(command,value=null,editor=$('#descriptionEditor')){
+  editor.focus();
   if(command==='formatBlock'&&value==='pre'){
     let selection=getSelection(),node=selection.anchorNode,block=(node?.nodeType===1?node:node?.parentElement)?.closest('pre');
     if(block&&editor.contains(block)){let range=document.createRange();range.selectNodeContents(block);selection.removeAllRanges();selection.addRange(range);value='div'}
@@ -838,15 +864,15 @@ function descriptionCodeKeydown(e){
   range.selectNodeContents(line);range.collapse(true);selection.removeAllRanges();selection.addRange(range);
   editor.dispatchEvent(new Event('input',{bubbles:true}));
 }
-function addDescriptionLink(link=null){
-  let editor=$('#descriptionEditor'),field=editor.closest('.description-field'),selection=getSelection(),range=selection.rangeCount?selection.getRangeAt(0).cloneRange():null;
+function addDescriptionLink(link=null,editor=$('#descriptionEditor')){
+  let field=editor.closest('.description-field'),selection=getSelection(),range=selection.rangeCount?selection.getRangeAt(0).cloneRange():null;
   if(link){range=document.createRange();range.selectNodeContents(link)}
   if(!link&&!range?.toString())return toast('Selecciona el texto que quieres convertir en enlace');
   field.querySelector('.description-link-form')?.remove();
   let form=document.createElement('form');form.className='description-link-form';form.innerHTML='<label>Dirección del enlace<input type="url" name="url" placeholder="https://…" required></label><div><button type="button" class="outline cancel-button">Cancelar</button><button type="submit" class="primary">Guardar</button></div>';
   field.appendChild(form);form.elements.url.value=link?.href||'';
   form.querySelector('[type=button]').onclick=()=>{form.remove();editor.focus()};
-  form.onsubmit=e=>{e.preventDefault();let url=form.elements.url.value.trim();try{let parsed=new URL(url);if(!['https:','http:','mailto:'].includes(parsed.protocol))throw Error()}catch{return toast('Ingresa un enlace válido')};
+  form.onsubmit=e=>{e.preventDefault();e.stopPropagation();let url=form.elements.url.value.trim();try{let parsed=new URL(url);if(!['https:','http:','mailto:'].includes(parsed.protocol))throw Error()}catch{return toast('Ingresa un enlace válido')};
     editor.focus();selection=getSelection();selection.removeAllRanges();if(range)selection.addRange(range);
     if(link)link.href=url;else document.execCommand('createLink',false,url);
     form.remove();editor.dispatchEvent(new Event('input',{bubbles:true}));

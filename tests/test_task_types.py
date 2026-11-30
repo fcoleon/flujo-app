@@ -158,6 +158,21 @@ class TaskTypesTest(unittest.TestCase):
         self.assertEqual(self.get(f'comments/{task}',user=2)[1][0]['body'],result['body'])
         self.assertEqual(sum(h['message']=='editó un comentario' for h in self.get(f'history/{task}',user=2)[1]),1)
 
+    def test_rich_comments_and_legacy_text_are_safe(self):
+        task=self.post('tasks',{'title':'Tarea','project_id':1,'column_id':1})[1]['id']
+        self.assertEqual(self.post('comments',{'task_id':task,'body':'Primera\nSegunda'},user=2)[0],200)
+        self.assertEqual(self.post('comments',{'task_id':task,'body':'<b onclick="x">Hola</b><script>alert(1)</script><a href="javascript:alert(1)">enlace</a>','format':'html'},user=2)[0],200)
+        comments=self.get(f'comments/{task}',user=2)[1]
+        self.assertEqual(comments[0]['body_html'],'Primera\nSegunda')
+        self.assertIn('<b>Hola</b>',comments[1]['body_html'])
+        self.assertNotIn('<script',comments[1]['body_html'])
+        self.assertNotIn('javascript:',comments[1]['body_html'])
+        cid=comments[1]['id']
+        self.assertEqual(self.post('comments/update',{'id':cid,'body':'<p><br></p>','format':'html'},user=2)[0],400)
+        status,result=self.post('comments/update',{'id':cid,'body':'<strong>Actualizado</strong>','format':'html'},user=2)
+        self.assertEqual(status,200)
+        self.assertEqual(result['body_html'],'<strong>Actualizado</strong>')
+
     def test_types_state_reset_permissions_and_history(self):
         status, res = self.post('task-types', {'project_id': 1, 'name': 'Incidencia'})
         self.assertEqual(status, 200); typ=res['id']

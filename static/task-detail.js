@@ -29,6 +29,7 @@ function setupTaskAutosave(id,task,editable){
   let form=$('#taskForm'),title=form.elements.title,editor=$('#descriptionEditor'),status=$('#taskSaveStatus');
   setupDescriptionCodeCopy(editor);
   if(editable)editor.previousElementSibling.insertAdjacentHTML('beforeend','<button type="button" data-tooltip="Bloque de código" aria-label="Bloque de código" onmousedown="event.preventDefault()" onclick="formatDescription(\'formatBlock\',\'pre\')">&lt;/&gt;</button>');
+  if(editable)setupCommentForm(id);
   let draft=pendingTaskDrafts.get(id);
   if(draft){
     clearTimeout(draft.retryTimer);pendingTaskDrafts.delete(id);title.value=draft.title.value;editor.innerHTML=draft.editor.innerHTML;

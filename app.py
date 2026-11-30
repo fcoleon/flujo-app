@@ -349,21 +349,37 @@ def attachment(attachment_id):
             if len(content)>10*1024*1024: return respond({'error':'Archivo demasiado grande'},503)
             preview=request.args.get('preview')=='1'
             mimetype='application/octet-stream'
+            markdown_preview=False
             if preview:
-                from PIL import Image, UnidentifiedImageError
-                formats={'jpg':('JPEG','image/jpeg'),'jpeg':('JPEG','image/jpeg'),'png':('PNG','image/png'),'gif':('GIF','image/gif'),'webp':('WEBP','image/webp')}
                 extension=row['name'].rsplit('.',1)[-1].lower() if '.' in row['name'] else ''
-                expected=formats.get(extension)
-                if not expected: return respond({'error':'Formato de imagen no compatible'},415)
-                try:
-                    with Image.open(io.BytesIO(content)) as image:
-                        if image.format!=expected[0]: return respond({'error':'Imagen inválida'},415)
-                        image.verify()
-                except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
-                    return respond({'error':'Imagen inválida'},415)
-                mimetype=expected[1]
+                if extension=='md':
+                    from markdown_it import MarkdownIt
+                    try: text=content.decode('utf-8-sig')
+                    except UnicodeDecodeError: return respond({'error':'El archivo Markdown debe estar en UTF-8'},415)
+                    html=MarkdownIt('commonmark',{'html':False}).enable('table').render(text)
+                    content=('<!doctype html><html lang="es"><head><meta charset="utf-8">'
+                        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                        '<base target="_blank"><style>body{font:16px/1.6 system-ui,sans-serif;'
+                        'max-width:900px;margin:2rem auto;padding:0 1.5rem;color:#242329}'
+                        'pre{overflow:auto;background:#f3f2f5;padding:1rem}code{font-family:monospace}'
+                        'blockquote{border-left:4px solid #ccc;margin-left:0;padding-left:1rem;color:#555}'
+                        'table{border-collapse:collapse}th,td{border:1px solid #ccc;padding:.4rem}'
+                        'img{max-width:100%}</style></head><body>'+html+'</body></html>').encode()
+                    mimetype='text/html'; markdown_preview=True
+                else:
+                    from PIL import Image, UnidentifiedImageError
+                    formats={'jpg':('JPEG','image/jpeg'),'jpeg':('JPEG','image/jpeg'),'png':('PNG','image/png'),'gif':('GIF','image/gif'),'webp':('WEBP','image/webp')}
+                    expected=formats.get(extension)
+                    if not expected: return respond({'error':'Formato de imagen no compatible'},415)
+                    try:
+                        with Image.open(io.BytesIO(content)) as image:
+                            if image.format!=expected[0]: return respond({'error':'Imagen inválida'},415)
+                            image.verify()
+                    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+                        return respond({'error':'Imagen inválida'},415)
+                    mimetype=expected[1]
             response=send_file(io.BytesIO(content),mimetype=mimetype,as_attachment=not preview,download_name=row['name'])
-            if preview: response.headers['Content-Security-Policy']="default-src 'none'; sandbox"
+            if preview: response.headers['Content-Security-Policy']="default-src 'none'; style-src 'unsafe-inline'; sandbox allow-popups" if markdown_preview else "default-src 'none'; sandbox"
             response.headers['X-Content-Type-Options']='nosniff'
             response.headers['Cache-Control']='private, no-store'
             return response
