@@ -148,9 +148,9 @@ def matches(conditions, state, today):
 
 def run(c, tid, project, events, actor, now, record, metric_event, notify_assignment):
     initial = snapshot(c, tid, project) if project else None
-    if not initial: return []
+    if not initial: return [], []
     rules = [rule_data(r) for r in c.execute('SELECT * FROM automation_rules WHERE project_id=? AND enabled=1 ORDER BY position,id', (project,))]
-    queue = deque((kind, before, after, initial) for kind, before, after in events); fired = set(); processed = 0; disabled = []
+    queue = deque((kind, before, after, initial) for kind, before, after in events); fired = set(); processed = 0; disabled = []; executed = []
     # ponytail: cap chains at 100 events and 100 rules; raise limits if real boards need more.
     while queue and processed < 100 and len(fired) < 100:
         kind, before, after, event_state = queue.popleft(); processed += 1
@@ -189,6 +189,7 @@ def run(c, tid, project, events, actor, now, record, metric_event, notify_assign
                 c.execute('RELEASE automation_rule')
                 outcome, error = 'success', None
                 queue.extend(generated)
+                executed.append({'name': rule['name'], 'project_id': project})
             except (ValueError, sqlite3.IntegrityError) as exc:
                 c.execute('ROLLBACK TO automation_rule'); c.execute('RELEASE automation_rule')
                 outcome, error = 'error', str(exc)[:1000]
@@ -198,4 +199,4 @@ def run(c, tid, project, events, actor, now, record, metric_event, notify_assign
             if error: record(c, tid, actor, f'automatización «{rule["name"]}» falló: {error}')
     if queue:
         record(c, tid, actor, 'automatización: cadena detenida por superar el límite de eventos o reglas')
-    return disabled
+    return disabled, executed

@@ -99,7 +99,9 @@ class AutomationsIntegrationTest(unittest.TestCase):
         d = self.rule('Ciclo', {'type': 'status', 'to': self.done},
                       [{'type': 'priority', 'value': 'Normal'}])
         with patch('task_domain.now',return_value='2026-11-03T12:00:00+00:00'), patch('task_routes.now',return_value='2026-11-03T12:00:00+00:00'):
-            tid = self.task(project_id=1, column_id=1)
+            result = self.post('tasks', {'title':'Tarea','project_id':1,'column_id':1})
+            tid = result['id']
+        self.assertEqual(result['executed_automations'], ['Inicio', 'Finalizar', 'Ciclo'])
         runs = self.runs(user=2)
         self.assertEqual([r['rule_id'] for r in reversed(runs)], [a['id'], b['id'], d['id']])
         self.assertTrue(all(r['outcome'] == 'success' and r['actor_id'] == 1 for r in runs))
@@ -136,6 +138,24 @@ class AutomationsIntegrationTest(unittest.TestCase):
         self.assertEqual(len(self.runs()), 2)
         self.assertEqual(self.runs(2), [])
 
+    def test_execution_notice_only_when_rule_runs_including_no_change(self):
+        self.rule('Sin cambio', {'type':'priority','to':'Alta'}, [{'type':'priority','value':'Alta'}])
+        task=self.task(project_id=1,column_id=1)
+        unchanged=self.post('task/update', {'id':task,'priority':'Baja'}, user=2)
+        self.assertNotIn('executed_automations', unchanged)
+        changed=self.post('task/update', {'id':task,'priority':'Alta'}, user=2)
+        self.assertEqual(changed['executed_automations'], ['Sin cambio'])
+
+    def test_execution_notice_respects_rule_visibility(self):
+        self.rule('Regla privada', {'type':'priority','to':'Alta'}, [{'type':'priority','value':'Baja'}])
+        task=self.task(project_id=1,column_id=1)
+        self.post('task/project', {'id':task,'project_id':2})
+        with app.db() as c:
+            c.execute("INSERT INTO members VALUES(2,3,'editor')")
+        result=self.post('task/update', {'id':task,'priority':'Alta'}, user=3)
+        self.assertNotIn('executed_automations',result)
+        self.assertEqual(self.runs()[0]['rule_name'],'Regla privada')
+
     def test_rule_failure_rolls_back_actions_history_metrics_and_chain(self):
         with app.db() as c:
             other = app.create_type(c, 1, 'Otro')
@@ -146,6 +166,7 @@ class AutomationsIntegrationTest(unittest.TestCase):
         self.rule('Continúa', {'type': 'created'}, [{'type': 'priority', 'value': 'Baja'}])
         result = self.post('tasks', {'title':'Tarea', 'project_id':1, 'column_id':1})
         tid = result['id']
+        self.assertEqual(result['executed_automations'], ['Continúa'])
         self.assertEqual([r['name'] for r in result['disabled_automations']], ['Falla'])
         self.assertIn('incompatible', result['disabled_automations'][0]['reason'])
         rule = next(r for r in self.request('GET', 'automations?project_id=1').get_json()['rules'] if r['name']=='Falla')

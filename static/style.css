@@ -267,6 +267,7 @@ select:not([multiple]):not([size]){appearance:none;-webkit-appearance:none;curso
 .attachment-viewer-body img.pannable{cursor:grab}
 .attachment-viewer-body img.dragging{cursor:grabbing}
 .attachment-markdown{flex:1;width:100%;min-height:0;border:0;background:#fff}
+#executedAutomationNotice{position:fixed;z-index:1000;top:16px;right:16px;max-width:min(420px,calc(100vw - 32px));max-height:35vh;overflow:auto;padding:12px 16px;border-radius:7px;background:#29263a;color:#fff;box-shadow:0 4px 16px #0003;overflow-wrap:anywhere}
 .comment-body{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;margin:6px 0;color:#625e6d}.comment-body pre{overflow:auto;background:#f2f0f7;padding:10px;font-size:11px}.comment-body a{color:#725bd1}.comment-editor-field{margin:32px 0 10px}
 .brandmark{display:inline-block;flex:none;width:30px;height:30px;background:url('/static/favicon.png') center/contain no-repeat}
 .task-create-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}.task-create-grid label{min-width:0}.task-create-grid .task-create-title{grid-column:1/-1}@media(max-width:600px){.task-create-grid{grid-template-columns:1fr}.task-create-grid .task-create-title{grid-column:auto}}

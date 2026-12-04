@@ -7,7 +7,16 @@ let columnDrag=null, columnGhost=null, columnSource=null, columnSaving=false;
 const columnMotion=new WeakMap();
 let dataRequest=0, mutationEpoch=0, pendingMutations=0;
 const pendingTaskDrafts=new Map();
-async function api(path,body,background=false){if(body){mutationEpoch++;pendingMutations++}try{let r=await fetch('/api/'+path,{method:body?'POST':'GET',cache:'no-store',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});if(r.status===429){let error=Error('Demasiados intentos. Espera un momento y vuelve a intentarlo.');error.status=429;throw error}let d=await r.json();if(!r.ok){if(!background&&(d.blocked||d.password_change_required||r.status===401)&&taskDraft){clearTimeout(taskDraft.timer);clearTimeout(taskDraft.descriptionTimer);taskDraft.denied=true;taskDraft.status.textContent='Acceso perdido; conserva y copia tu borrador';}else if(!background&&d.blocked)showBlocked();else if(!background&&d.password_change_required)showPasswordChange();let error=Error(d.error||'Ocurrió un error');error.status=r.status;error.conflict=d.conflict;throw error}if(d.disabled_automations?.length)showDisabledAutomations(d.disabled_automations);return d}finally{if(body){pendingMutations--;mutationEpoch++}}}
+async function api(path,body,background=false){if(body){mutationEpoch++;pendingMutations++}try{let r=await fetch('/api/'+path,{method:body?'POST':'GET',cache:'no-store',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});if(r.status===429){let error=Error('Demasiados intentos. Espera un momento y vuelve a intentarlo.');error.status=429;throw error}let d=await r.json();if(!r.ok){if(!background&&(d.blocked||d.password_change_required||r.status===401)&&taskDraft){clearTimeout(taskDraft.timer);clearTimeout(taskDraft.descriptionTimer);taskDraft.denied=true;taskDraft.status.textContent='Acceso perdido; conserva y copia tu borrador';}else if(!background&&d.blocked)showBlocked();else if(!background&&d.password_change_required)showPasswordChange();let error=Error(d.error||'Ocurrió un error');error.status=r.status;error.conflict=d.conflict;throw error}if(d.disabled_automations?.length)showDisabledAutomations(d.disabled_automations);if(d.executed_automations?.length)showExecutedAutomations(d.executed_automations);return d}finally{if(body){pendingMutations--;mutationEpoch++}}}
+let executedAutomationTimer=null,pendingExecutedAutomations=[],shownExecutedAutomations=[];
+function showExecutedAutomations(names){
+  if(disabledAutomationDialog){pendingExecutedAutomations.push(...names);return}
+  shownExecutedAutomations.push(...names);
+  let notice=$('#executedAutomationNotice');
+  if(!notice){notice=document.createElement('div');notice.id='executedAutomationNotice';notice.setAttribute('role','status');document.body.appendChild(notice)}
+  notice.textContent=shownExecutedAutomations.length===1?`⚡ Automatización ejecutada: ${shownExecutedAutomations[0]}`:`⚡ ${shownExecutedAutomations.length} automatizaciones ejecutadas: ${shownExecutedAutomations.join(', ')}`;
+  clearTimeout(executedAutomationTimer);executedAutomationTimer=setTimeout(()=>{notice.remove();shownExecutedAutomations=[]},8000);
+}
 let disabledAutomationQueue=[],disabledAutomationDialog=null;
 function disabledAutomationItems(){return disabledAutomationQueue.map(rule=>`<li><strong>${esc(rule.name)}</strong> · ${esc(rule.project_name)}: ${esc(rule.reason)}</li>`).join('')}
 function showDisabledAutomations(rules){
@@ -15,7 +24,7 @@ function showDisabledAutomations(rules){
   if(disabledAutomationDialog){disabledAutomationDialog.querySelector('ul').innerHTML=disabledAutomationItems();return}
   let dialog=disabledAutomationDialog=document.createElement('dialog');dialog.className='dialog automation-notice';dialog.setAttribute('aria-labelledby','automationNoticeTitle');
   dialog.innerHTML=`<h2 id="automationNoticeTitle">Automatizaciones desactivadas</h2><p>El cambio se guardó, pero estas reglas dejaron de funcionar y se desactivaron. Revísalas y corrígelas antes de volver a activarlas.</p><ul></ul><div class="dialog-actions"><button type="button" class="primary">Entendido</button></div>`;
-  dialog.querySelector('ul').innerHTML=disabledAutomationItems();document.body.appendChild(dialog);dialog.querySelector('button').onclick=()=>dialog.close();dialog.addEventListener('close',()=>{dialog.remove();disabledAutomationDialog=null;disabledAutomationQueue=[]});dialog.showModal();dialog.querySelector('button').focus();
+  dialog.querySelector('ul').innerHTML=disabledAutomationItems();document.body.appendChild(dialog);dialog.querySelector('button').onclick=()=>dialog.close();dialog.addEventListener('close',()=>{dialog.remove();disabledAutomationDialog=null;disabledAutomationQueue=[];if(pendingExecutedAutomations.length){let names=pendingExecutedAutomations;pendingExecutedAutomations=[];showExecutedAutomations(names)}});dialog.showModal();dialog.querySelector('button').focus();
 }
 function toast(s){$('#toast').textContent=s;$('#toast').classList.add('show');setTimeout(()=>$('#toast').classList.remove('show'),3000)}
 function setupTaskTitle(input,task){

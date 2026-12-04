@@ -2,6 +2,8 @@
 const source=require('fs').readFileSync('static/app.js','utf8');
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let created=0, dialog;
+let pendingExecutedAutomations=[];
+function showExecutedAutomations(){}
 const document={body:{appendChild(){}},createElement(){
   created++;let ul={},button={focus(){}};
   return dialog={setAttribute(){},querySelector:s=>s==='ul'?ul:button,addEventListener:(name,fn)=>dialog.onclose=fn,

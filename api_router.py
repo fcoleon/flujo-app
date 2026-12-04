@@ -63,17 +63,22 @@ def register_api(app, services):
                             return respond({'error':'Debes cambiar tu contraseña temporal','password_change_required':True},403)
                         if method == 'POST' and not password:
                             g.disabled_automations=[]
+                            g.executed_automations=[]
                         if immediate: c.execute('BEGIN IMMEDIATE')
                         result=handler(c,u,body,**kwargs)
                         if method != 'POST' or password or not notices: return result
                         if notices == 'validate': g.disabled_automations.extend(automations.disable_invalid(c))
                         pending=[item for item in g.disabled_automations if role(c,u,item['project_id']) in ('admin','editor')]
+                        executed=[item['name'] for item in g.executed_automations if role(c,u,item['project_id']) in ('admin','editor')]
                         for item in pending:
                             item['project_name']=c.execute('SELECT name FROM projects WHERE id=?',(item['project_id'],)).fetchone()['name']
                         c.commit()
                         response=make_response(result if result is not None else respond({'ok':True}))
-                        if pending:
-                            payload=response.get_json(); payload['disabled_automations']=pending; response.set_data(app.json.dumps(payload))
+                        if pending or executed:
+                            payload=response.get_json()
+                            if pending: payload['disabled_automations']=pending
+                            if executed: payload['executed_automations']=executed
+                            response.set_data(app.json.dumps(payload))
                         return response
                 except PermissionError as e: return respond({'error':str(e)},403)
                 except (ValueError, KeyError, sqlite3.IntegrityError) as e: return respond({'error':str(e) or ('Datos inválidos' if method == 'POST' else '')},400)

@@ -62,7 +62,9 @@ def automate(c,tid,events,uid,project=None):
     if project is None:
         row=c.execute('SELECT ty.project_id FROM tasks t JOIN task_types ty ON ty.id=t.type_id WHERE t.id=?',(tid,)).fetchone()
         project=row['project_id'] if row else None
-    g.disabled_automations.extend(automations.run(c,tid,project,events,uid,now,record,metric_event,notify_assignment))
+    disabled, executed = automations.run(c,tid,project,events,uid,now,record,metric_event,notify_assignment)
+    g.disabled_automations.extend(disabled)
+    g.executed_automations.extend(executed)
 
 def notify_assignment(c,tid,uid):
     import slack_notify
@@ -72,4 +74,3 @@ def delete_task(c,tid,uid):
     task=c.execute('SELECT title,parent_id FROM tasks WHERE id=?',(tid,)).fetchone()
     if task['parent_id']: record(c,task['parent_id'],uid,'eliminó la subtarea '+task['title'])
     c.execute('DELETE FROM tasks WHERE id=?',(tid,))
-
