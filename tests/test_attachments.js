@@ -10,6 +10,8 @@ eval(source.slice(source.indexOf('function attachmentType('),source.indexOf('fun
   assert(!isAttachmentImage('foto.svg')&&!isAttachmentImage('foto.png.html'),'excluye imágenes no admitidas');
   assert(attachmentType('notas.MD')==='Markdown'&&isAttachmentMarkdown('notas.MD'),'reconoce Markdown');
   assert(!isAttachmentMarkdown('notas.md.html'),'excluye extensiones falsas');
+  assert(isAttachmentPdf('archivo.PDF')&&canPreviewAttachment('archivo.pdf'),'reconoce PDF');
+  assert(!canPreviewAttachment('archivo.pdf.zip'),'no ofrece vista previa a otros formatos');
 `);
 eval(source.slice(source.indexOf('function setupAttachmentPan('),source.indexOf('function viewAttachment('))+`
   let handlers={},classes=new Set(),captured=null;
@@ -25,7 +27,7 @@ eval(source.slice(source.indexOf('function setupAttachmentPan('),source.indexOf(
 `);
 let inside={},outside={},card={open:true,contains:target=>target===inside},handler;
 let list={querySelectorAll:()=>[card]},dialog={addEventListener:(event,callback)=>{if(event==='click')handler=callback}};
-eval(source.match(/dialog\.addEventListener\('click',e=>\{list\.querySelectorAll\('details\.attachment-card\[open\]'\).*?\}\);/)[0]);
+eval(source.match(/dialog\.addEventListener\('click',e=>\{list\.querySelectorAll\('details\.attachment-actions\[open\]'\).*?\}\);/)[0]);
 handler({target:inside});assert(card.open,'clic dentro conserva el menú');
 handler({target:outside});assert(!card.open,'clic fuera cierra el menú');
 let clock=0,ripples=[],reduced=false;

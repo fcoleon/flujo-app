@@ -352,7 +352,10 @@ def attachment(attachment_id):
             markdown_preview=False
             if preview:
                 extension=row['name'].rsplit('.',1)[-1].lower() if '.' in row['name'] else ''
-                if extension=='md':
+                if extension=='pdf':
+                    if b'%PDF-' not in content[:1024]: return respond({'error':'PDF inválido'},415)
+                    mimetype='application/pdf'
+                elif extension=='md':
                     from markdown_it import MarkdownIt
                     try: text=content.decode('utf-8-sig')
                     except UnicodeDecodeError: return respond({'error':'El archivo Markdown debe estar en UTF-8'},415)
@@ -379,7 +382,7 @@ def attachment(attachment_id):
                         return respond({'error':'Imagen inválida'},415)
                     mimetype=expected[1]
             response=send_file(io.BytesIO(content),mimetype=mimetype,as_attachment=not preview,download_name=row['name'])
-            if preview: response.headers['Content-Security-Policy']="default-src 'none'; style-src 'unsafe-inline'; sandbox allow-popups" if markdown_preview else "default-src 'none'; sandbox"
+            if preview: response.headers['Content-Security-Policy']="default-src 'none'; style-src 'unsafe-inline'; sandbox allow-popups" if markdown_preview else "default-src 'none'" if mimetype=='application/pdf' else "default-src 'none'; sandbox"
             response.headers['X-Content-Type-Options']='nosniff'
             response.headers['Cache-Control']='private, no-store'
             return response

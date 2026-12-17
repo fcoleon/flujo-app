@@ -110,6 +110,25 @@ class AttachmentsTest(unittest.TestCase):
         self.s3.get_object.side_effect=lambda **kwargs: {'Body':io.BytesIO(b'\xff')}
         self.assertEqual(self.client.get(url+'?preview=1').status_code,415)
 
+    def test_pdf_preview_requires_access_and_safe_content_type(self):
+        content=b'%PDF-1.4\n%%EOF'
+        ident=self.upload(content=content,name='archivo.PDF').json['id']
+        self.s3.get_object.side_effect=lambda **kwargs: {'Body':io.BytesIO(content)}
+        url='/api/attachments/'+ident
+        response=self.client.get(url+'?preview=1')
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.mimetype,'application/pdf')
+        self.assertIn('inline',response.headers['Content-Disposition'])
+        self.assertIn("default-src 'none'",response.headers['Content-Security-Policy'])
+        self.assertEqual(response.headers['X-Content-Type-Options'],'nosniff')
+        self.assertEqual(response.headers['Cache-Control'],'private, no-store')
+        self.assertEqual(self.client.get(url).data,content)
+        other=app.app.test_client();other.set_cookie('session','two')
+        self.assertEqual(other.get(url+'?preview=1').status_code,403)
+        self.assertEqual(app.app.test_client().get(url+'?preview=1').status_code,401)
+        self.s3.get_object.side_effect=lambda **kwargs: {'Body':io.BytesIO(b'no es un PDF')}
+        self.assertEqual(self.client.get(url+'?preview=1').status_code,415)
+
     def test_deleting_task_queues_file_and_disabled_storage(self):
         self.upload()
         with app.db() as c:
