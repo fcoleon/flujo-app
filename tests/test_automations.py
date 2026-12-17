@@ -239,7 +239,19 @@ class AutomationsIntegrationTest(unittest.TestCase):
         current = self.request('GET','automations?project_id=1').get_json()['rules'][0]
         self.assertEqual(current, rule)
 
-    def test_automatic_move_appends_and_triggers_column_rule(self):
+    def test_new_tasks_prepend_and_preserve_existing_order(self):
+        first = self.task(project_id=1, column_id=1)
+        second = self.task(project_id=1, column_id=1)
+        other = self.task(project_id=1, column_id=3)
+        self.post('task/move', {'id': first, 'project_id': 1, 'column_id': 1, 'order': [first, second]})
+        newest = self.task(project_id=1, column_id=1)
+        with app.db() as c:
+            rows = c.execute('SELECT task_id FROM placements WHERE column_id=1 ORDER BY position').fetchall()
+            self.assertEqual([row['task_id'] for row in rows], [newest, first, second])
+            self.assertEqual(c.execute('SELECT position FROM placements WHERE task_id=?', (other,)).fetchone()[0], 0)
+
+    def test_automatic_move_prepends_and_triggers_column_rule(self):
+        oldest = self.task(project_id=1, column_id=3)
         existing = self.task(project_id=1, column_id=3)
         self.rule('Mover', {'type': 'created'}, [{'type': 'column', 'value': 3}])
         self.rule('Al llegar', {'type': 'column', 'from': 1, 'to': 3},
@@ -247,7 +259,7 @@ class AutomationsIntegrationTest(unittest.TestCase):
         tid = self.task(project_id=1, column_id=1)
         with app.db() as c:
             placements = c.execute('SELECT task_id,position FROM placements WHERE column_id=3 ORDER BY position').fetchall()
-            self.assertEqual([tuple(r) for r in placements], [(existing, 0), (tid, 1)])
+            self.assertEqual([tuple(r) for r in placements], [(tid, -2), (existing, -1), (oldest, 0)])
             self.assertEqual(c.execute('SELECT priority FROM tasks WHERE id=?', (tid,)).fetchone()[0], 'Alta')
         self.assertEqual([r['rule_name'] for r in reversed(self.runs())], ['Mover', 'Al llegar'])
 

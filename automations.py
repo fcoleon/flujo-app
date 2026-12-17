@@ -174,7 +174,7 @@ def run(c, tid, project, events, actor, now, record, metric_event, notify_assign
                     # References can have been deleted or changed since the rule was saved.
                     value(c, project, field, v, empty=field in ('assignee_id', 'due_date'))
                     if field == 'column':
-                        c.execute('UPDATE placements SET column_id=?,position=(SELECT COALESCE(MAX(position),-1)+1 FROM placements WHERE column_id=?) WHERE task_id=? AND project_id=?', (int(v), int(v), tid, project))
+                        c.execute('UPDATE placements SET column_id=?,position=(SELECT COALESCE(MIN(position),1)-1 FROM placements WHERE column_id=?) WHERE task_id=? AND project_id=?', (int(v), int(v), tid, project))
                     elif field == 'status':
                         status = c.execute('SELECT is_done FROM task_statuses WHERE id=? AND type_id=?', (int(v), int(state['type']))).fetchone()
                         if not status: raise ValueError('Estado incompatible con el tipo de la tarea')

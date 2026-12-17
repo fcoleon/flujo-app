@@ -60,7 +60,7 @@ class ColumnDeleteTest(unittest.TestCase):
         self.assertEqual([r['id'] for r in result['disabled_automations']],[invalid['id']])
         with app.db() as c:
             placements=c.execute('SELECT task_id,position FROM placements WHERE project_id=1 AND column_id=2 ORDER BY position').fetchall()
-            self.assertEqual([tuple(r) for r in placements],[(previous,0),(first,1),(second,2)])
+            self.assertEqual([tuple(r) for r in placements],[(previous,0),(second,1),(first,2)])
             self.assertEqual([r['priority'] for r in c.execute('SELECT priority FROM tasks WHERE id IN (?,?) ORDER BY id',(first,second))],['Alta','Alta'])
             self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(),[])
 

@@ -35,7 +35,7 @@ def create_task(c,u,b):
         raise ValueError('Tipo de tarea inválido para este proyecto')
     tid = c.execute('INSERT INTO tasks(title,created_at,parent_id,type_id,status_id,public_id,assignee_id,due_date) VALUES(?,?,?,?,?,?,?,?)', (title, now(), parent, type_id, default_status(c, type_id), str(uuid.uuid4()), assignee, due_date)).lastrowid
     if p:
-        c.execute('INSERT INTO placements VALUES(?,?,?,(SELECT COALESCE(MAX(position),-1)+1 FROM placements WHERE column_id=?))', (tid, p, col, col))
+        c.execute('INSERT INTO placements VALUES(?,?,?,(SELECT COALESCE(MIN(position),1)-1 FROM placements WHERE column_id=?))', (tid, p, col, col))
     record(c, tid, u['id'], 'creó la tarea', True)
     if assignee:
         record(c, tid, u['id'], 'asignó la tarea', True)
