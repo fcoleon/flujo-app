@@ -1,5 +1,6 @@
 import re
 import uuid
+import hashlib
 import automations
 from validation import integer_field, text_field
 from flask import g
@@ -92,6 +93,19 @@ def update_column(c,u,b):
     c.execute('UPDATE columns SET name=?,color=? WHERE id=?', (name, color, col))
 
 
+def column_deletion_snapshot(col,tasks):
+    return hashlib.sha256((','.join(map(str,[col]+sorted(tasks)))).encode()).hexdigest()
+
+
+def deletion_summary(c,u,col):
+    column=c.execute('SELECT project_id FROM columns WHERE id=?',(col,)).fetchone()
+    if not column: raise ValueError('Columna no encontrada')
+    if role(c,u,column['project_id']) != 'admin':
+        raise PermissionError('Solo un administrador del proyecto puede eliminar la columna')
+    tasks=[r['task_id'] for r in c.execute('SELECT task_id FROM placements WHERE project_id=? AND column_id=?',(column['project_id'],col))]
+    return respond({'count':len(tasks),'token':column_deletion_snapshot(col,tasks)})
+
+
 def delete_column(c,u,b):
     col = integer_field(b['column_id'])
     column = c.execute('SELECT * FROM columns WHERE id=?', (col,)).fetchone()
@@ -100,11 +114,18 @@ def delete_column(c,u,b):
     project = column['project_id']
     if role(c, u, project) != 'admin':
         raise PermissionError('Solo un administrador del proyecto puede eliminar la columna')
-    expected = b.get('task_ids')
-    if not isinstance(expected, list) or any((type(x) is not int for x in expected)) or len(expected) != len(set(expected)):
-        raise ValueError('Lista de tareas inválida')
     tasks = [r['task_id'] for r in c.execute('SELECT task_id FROM placements WHERE project_id=? AND column_id=? ORDER BY position,task_id', (project, col))]
-    if set(tasks) != set(expected):
+    if 'snapshot_token' in b:
+        token=b['snapshot_token']
+        if not isinstance(token,str) or not re.fullmatch('[0-9a-f]{64}',token):
+            raise ValueError('Token inválido')
+        matches=token==column_deletion_snapshot(col,tasks)
+    else:
+        expected = b.get('task_ids')
+        if not isinstance(expected, list) or any((type(x) is not int for x in expected)) or len(expected) != len(set(expected)):
+            raise ValueError('Lista de tareas inválida')
+        matches=set(tasks)==set(expected)
+    if not matches:
         raise ValueError('Las tareas de la columna cambiaron; vuelve a abrir la confirmación')
     action = b.get('action')
     if tasks and action not in ('move', 'remove', 'delete'):

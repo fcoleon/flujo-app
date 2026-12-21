@@ -29,7 +29,8 @@ def create_task(c,u,b):
     if assignee is not None and (not c.execute('SELECT 1 FROM users WHERE id=?', (assignee,)).fetchone()):
         raise ValueError('Responsable inválido')
     due_date = task_due_date(b.get('due_date'))
-    type_id = integer_field(b['type_id']) if b.get('type_id') else ensure_base_type(c, p)
+    project_default = c.execute('SELECT default_type_id FROM projects WHERE id=?', (p,)).fetchone() if p else None
+    type_id = integer_field(b['type_id']) if b.get('type_id') else (project_default['default_type_id'] if project_default and project_default['default_type_id'] else ensure_base_type(c, p))
     selected = c.execute('SELECT * FROM task_types WHERE id=?', (type_id,)).fetchone()
     if not selected or selected['project_id'] != p:
         raise ValueError('Tipo de tarea inválido para este proyecto')
@@ -57,6 +58,16 @@ def create_task_type(c,u,b):
         raise ValueError('El nombre del tipo es obligatorio y debe tener hasta 100 caracteres')
     type_id = create_type(c, p, name)
     return respond({'id': type_id})
+
+
+def set_default_task_type(c,u,b):
+    p = integer_field(b['project_id'])
+    if role(c, u, p) != 'admin':
+        raise PermissionError('Solo un administrador del proyecto puede configurar tipos')
+    type_id = integer_field(b['type_id'])
+    if not c.execute('SELECT 1 FROM task_types WHERE id=? AND project_id=?', (type_id, p)).fetchone():
+        raise ValueError('Tipo de tarea inválido para este proyecto')
+    c.execute('UPDATE projects SET default_type_id=? WHERE id=?', (type_id, p))
 
 
 def delete_task_type(c,u,b):
@@ -229,12 +240,19 @@ def move_task(c,u,b):
     old = c.execute('SELECT column_id FROM placements WHERE task_id=? AND project_id=?', (tid, p)).fetchone()
     if not old:
         raise ValueError('Tarea no encontrada en el proyecto')
-    existing = {x['task_id'] for x in c.execute('SELECT task_id FROM placements WHERE project_id=? AND column_id=?', (p, col))}
-    expected = existing | {tid}
-    if len(order) != len(expected) or set(order) != expected:
+    existing = c.execute('''SELECT pl.task_id,s.is_done FROM placements pl
+                            JOIN tasks t ON t.id=pl.task_id JOIN task_statuses s ON s.id=t.status_id
+                            WHERE pl.project_id=? AND pl.column_id=? ORDER BY pl.position,pl.task_id''', (p, col)).fetchall()
+    all_ids = {x['task_id'] for x in existing} | {tid}
+    required = {x['task_id'] for x in existing if not x['is_done']} | {tid}
+    if len(order) != len(set(order)) or not required <= set(order) or not set(order) <= all_ids:
         raise ValueError('El tablero cambió; vuelve a intentarlo')
     c.execute('UPDATE placements SET column_id=? WHERE task_id=? AND project_id=?', (col, tid, p))
-    for i, t in enumerate(order):
+    submitted = set(order)
+    remaining = iter(order)
+    merged = [next(remaining) if x['task_id'] in submitted else x['task_id'] for x in existing]
+    merged.extend(remaining)
+    for i, t in enumerate(merged):
         c.execute('UPDATE placements SET position=? WHERE task_id=? AND project_id=?', (i, t, p))
     name = c.execute('SELECT name FROM columns WHERE id=?', (col,)).fetchone()['name']
     record(c, tid, u['id'], 'movió a ' + name if old['column_id'] != col else 'cambió el orden en ' + name)

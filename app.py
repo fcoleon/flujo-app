@@ -67,6 +67,8 @@ def init():
                 if column['color'] is None: c.execute('UPDATE columns SET color=? WHERE id=? AND color IS NULL',(COLUMN_COLORS[i%len(COLUMN_COLORS)],column['id']))
         if 'public_id' not in {r['name'] for r in c.execute('PRAGMA table_info(projects)')}:
             c.execute('ALTER TABLE projects ADD COLUMN public_id TEXT')
+        if 'default_type_id' not in {r['name'] for r in c.execute('PRAGMA table_info(projects)')}:
+            c.execute('ALTER TABLE projects ADD COLUMN default_type_id INTEGER REFERENCES task_types(id) ON DELETE SET NULL')
         c.execute('CREATE UNIQUE INDEX IF NOT EXISTS projects_public_id_unique ON projects(public_id)')
         for project in c.execute("SELECT id FROM projects WHERE public_id IS NULL OR public_id=''").fetchall():
             c.execute('UPDATE projects SET public_id=? WHERE id=?',(str(uuid.uuid4()),project['id']))
@@ -119,6 +121,9 @@ def init():
                          FROM tasks t JOIN task_statuses s ON s.id=t.status_id JOIN task_types ty ON ty.id=t.type_id''',(started,))
             c.execute("INSERT INTO app_meta(key,value) VALUES('status_history_started_at',?)",(started,))
         c.execute('CREATE INDEX IF NOT EXISTS history_task_status ON history(task_id,created_at,id) WHERE status_id IS NOT NULL')
+        c.execute('CREATE INDEX IF NOT EXISTS comments_task ON comments(task_id)')
+        c.execute('CREATE INDEX IF NOT EXISTS attachments_task ON task_attachments(task_id)')
+        c.execute('CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent_id)')
         c.execute('CREATE TABLE IF NOT EXISTS metric_events(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, task_id INTEGER NOT NULL, event TEXT NOT NULL, occurred_at TEXT NOT NULL, task_created_at TEXT NOT NULL, type_id INTEGER NOT NULL, type_name TEXT NOT NULL)')
         metric_columns={row['name'] for row in c.execute('PRAGMA table_info(metric_events)')}
         for name,definition in [('actor_id','INTEGER'),('actor_name','TEXT'),('assignee_id','INTEGER'),('assignee_name','TEXT'),('identity_recorded','INTEGER NOT NULL DEFAULT 0')]:
@@ -390,7 +395,7 @@ def attachment(attachment_id):
             app.logger.exception('Error al descargar adjunto')
             return respond({'error':'No se pudo descargar el archivo'},503)
 
-def workspace_data(c,u,revision):
+def workspace_data(c,u,revision,completed_project_id=None,completed_mine=False,task_id=None,completed_parent_id=None):
     types={}
     for row in c.execute('SELECT * FROM task_types'):
         types[row['id']]={**dict(row),'statuses':[]}
@@ -406,42 +411,102 @@ def workspace_data(c,u,revision):
             d['members']=[dict(x) for x in c.execute('SELECT u.id,u.name,u.username,m.role FROM members m JOIN users u ON u.id=m.user_id WHERE m.project_id=?',(p['id'],))]
             projects.append(d)
     allowed={p['id'] for p in projects}; writable={p['id'] for p in projects if p['role'] in ('admin','editor')}; tasks=[]
-    rows=c.execute('''SELECT t.*,COALESCE(cm.comment_count,0) AS comment_count,COALESCE(a.attachment_count,0) AS attachment_count FROM tasks t
-                          LEFT JOIN (SELECT task_id,COUNT(*) AS comment_count FROM comments GROUP BY task_id) cm ON cm.task_id=t.id
-                          LEFT JOIN (SELECT task_id,COUNT(*) AS attachment_count FROM task_attachments GROUP BY task_id) a ON a.task_id=t.id
-                          ORDER BY t.id DESC''').fetchall()
-    by_id={t['id']:t for t in rows}; placements={}; histories={}; contexts={}
-    for row in c.execute('SELECT * FROM placements'):
+    if completed_project_id not in (None,0) and completed_project_id not in allowed:
+        raise PermissionError('Sin acceso al proyecto')
+    if completed_parent_id is not None and not can_task(c,u,completed_parent_id):
+        raise PermissionError('Sin acceso a la tarea')
+    # Carry only IDs through the recursive walks; full rows and history are loaded afterwards.
+    selection='''WITH RECURSIVE project_tasks(id) AS (
+        SELECT task_id FROM placements WHERE :project IS NOT NULL AND (:project=0 OR project_id=:project)
+        UNION SELECT t.id FROM tasks t JOIN project_tasks p ON t.parent_id=p.id
+    ), candidates(id) AS (
+        SELECT t.id FROM tasks t LEFT JOIN task_statuses s ON s.id=t.status_id
+        WHERE COALESCE(s.is_done,0)=0 OR (:mine=1 AND t.assignee_id=:user)
+           OR (:project>0 AND t.id IN project_tasks)
+           OR (:project=0 AND t.id NOT IN project_tasks)
+           OR (:parent IS NOT NULL AND t.parent_id=:parent AND s.is_done=1)
+           OR (:task IS NOT NULL AND (CAST(t.id AS TEXT)=:task OR lower(t.public_id)=lower(:task)))
+    ), selected(id) AS (
+        SELECT id FROM candidates
+        UNION SELECT t.parent_id FROM tasks t JOIN selected s ON t.id=s.id WHERE t.parent_id IS NOT NULL
+    ) '''
+    params={'project':completed_project_id,'mine':int(completed_mine),'user':u['id'],'task':task_id,'parent':completed_parent_id}
+    rows=c.execute(selection+'''SELECT t.*,
+        (SELECT COUNT(*) FROM comments WHERE task_id=t.id) AS comment_count,
+        (SELECT COUNT(*) FROM task_attachments WHERE task_id=t.id) AS attachment_count
+        FROM candidates s JOIN tasks t ON t.id=s.id ORDER BY t.id DESC''',params).fetchall()
+    by_id={t['id']:t for t in c.execute(selection+'''SELECT t.id,t.parent_id,t.assignee_id
+           FROM selected s JOIN tasks t ON t.id=s.id''',params)}; placements={}; histories={}; contexts={}
+    for row in c.execute(selection+'SELECT * FROM placements WHERE task_id IN selected',params):
         placements.setdefault(row['task_id'],[]).append(dict(row))
-    for row in c.execute('SELECT task_id,status_id,created_at,message FROM history WHERE status_id IS NOT NULL ORDER BY task_id,created_at,id'):
+    for row in c.execute(selection+'''SELECT task_id,status_id,created_at,message FROM history
+                         WHERE status_id IS NOT NULL AND task_id IN candidates ORDER BY task_id,created_at,id''',params):
         histories.setdefault(row['task_id'],[]).append(row)
     def context(tid):
         chain=[]; seen=set()
         while tid in by_id and tid not in contexts and tid not in seen:
             seen.add(tid); chain.append(tid); tid=by_id[tid]['parent_id']
         inherited,assigned=contexts.get(tid,(set(),False))
+        if tid in seen:
+            for item in chain[chain.index(tid):]:
+                inherited=inherited|{p['project_id'] for p in placements.get(item,[])}
+                assigned=assigned or by_id[item]['assignee_id']==u['id']
         for item in reversed(chain):
             inherited=inherited|{p['project_id'] for p in placements.get(item,[])}
             assigned=assigned or by_id[item]['assignee_id']==u['id']
             contexts[item]=(inherited,assigned)
         return contexts[chain[0]] if chain else contexts.get(tid,(set(),False))
+    def visible(tid):
+        if tid not in by_id: return False
+        projects_for_task,assigned=context(tid)
+        return bool(u['admin'] or (projects_for_task & allowed if projects_for_task else assigned))
     for t in rows:
         projects_for_task,assigned=context(t['id'])
-        if u['admin'] or (bool(projects_for_task & allowed) if projects_for_task else assigned):
+        if visible(t['id']):
             own=placements.get(t['id'],[]); explicit={p['project_id'] for p in own}
             d=dict(t); d['placements']=[p for p in own if p['project_id'] in allowed]; d['inherited_project_ids']=sorted((projects_for_task-explicit)&allowed); d['can_edit']=bool(u['admin'] or (projects_for_task & writable if projects_for_task else assigned)); d['has_projects']=bool(projects_for_task); d['task_type']=types.get(t['type_id'])
+            if d['parent_id'] and not visible(d['parent_id']): d['parent_id']=None
             history=histories.get(t['id'],[]); status_entry=history[-1] if history else None
             d['status_since']=status_entry['created_at'] if status_entry else None; d['status_since_partial']=bool(status_entry and status_entry['message']=='inicio del registro de tiempo por estado')
             d['status_previous_seconds'],d['status_total_partial']=metrics.status_time_from_rows(history,t['status_id']); tasks.append(d)
+    parent_ids={t['parent_id'] for t in tasks if t['parent_id']}
+    parent_titles={}
+    parent_ids=list(parent_ids)
+    for start in range(0,len(parent_ids),500):
+        ids=parent_ids[start:start+500]
+        for row in c.execute('SELECT id,title FROM tasks WHERE id IN ('+','.join('?' for _ in ids)+')',ids):
+            parent_titles[row['id']]=row['title']
+    for t in tasks:
+        if t['parent_id'] in parent_titles:
+            t['parent']={'id':t['parent_id'],'title':parent_titles[t['parent_id']]}
+    if task_id is not None:
+        target=next((t for t in tasks if str(t['id'])==task_id or (t['public_id'] or '').lower()==task_id.lower()),None)
+        if not target: raise ValueError('Tarea no encontrada')
     base=next(t for t in types.values() if t['project_id'] is None and t['is_base'])
-    return {'attachments_enabled':all(SETTINGS['backblaze'].values()),'user':dict(u),'version':VERSION,'revision':revision,'workspace_name':c.execute("SELECT value FROM app_meta WHERE key='workspace_name'").fetchone()['value'],'users':[dict(x) for x in c.execute('SELECT id,name,username,admin,blocked,substr(avatar_key,9,64) AS avatar_version FROM users ORDER BY name')], 'projects':projects,'tasks':tasks,'stats_timezone':str(STATS_ZONE),'base_type':base}
+    result={'attachments_enabled':all(SETTINGS['backblaze'].values()),'user':dict(u),'version':VERSION,'revision':revision,'workspace_name':c.execute("SELECT value FROM app_meta WHERE key='workspace_name'").fetchone()['value'],'users':[dict(x) for x in c.execute('SELECT id,name,username,admin,blocked,substr(avatar_key,9,64) AS avatar_version FROM users ORDER BY name')], 'projects':projects,'tasks':tasks,'stats_timezone':str(STATS_ZONE),'base_type':base}
+    if completed_parent_id is not None:
+        done={s['id'] for t in types.values() for s in t['statuses'] if s['is_done']}
+        result['completed_children_count']=sum(t['parent_id']==completed_parent_id and t['status_id'] in done for t in tasks)
+    return result
 
 def workspace_data_response(c,u):
+    project=request.args.get('completed_project_id')
+    if project is not None:
+        project=integer_field(project)
+        if project < 0: raise ValueError('Proyecto inválido')
+    mine=request.args.get('completed_mine')
+    if mine not in (None,'1'): raise ValueError('Filtro inválido')
+    task_id=request.args.get('task_id')
+    if task_id is not None and not task_id: raise ValueError('Tarea inválida')
+    parent=request.args.get('completed_parent_id')
+    if parent is not None:
+        parent=integer_field(parent)
+        if parent <= 0: raise ValueError('Tarea inválida')
     revision=c.execute('SELECT revision FROM data_revision WHERE id=1').fetchone()[0]
     stat=os.stat(DB)
-    identity=[CACHE_EPOCH,stat.st_dev,stat.st_ino,u['id'],revision,str(STATS_ZONE),all(SETTINGS['backblaze'].values())]
+    identity=[CACHE_EPOCH,stat.st_dev,stat.st_ino,u['id'],revision,str(STATS_ZONE),all(SETTINGS['backblaze'].values()),project,mine,task_id,parent]
     key='flujo:data:'+hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-    payload=CACHE.get_or_create(key,lambda:app.json.dumps(workspace_data(c,u,revision)),60)
+    payload=CACHE.get_or_create(key,lambda:app.json.dumps(workspace_data(c,u,revision,project,mine=='1',task_id,parent)),60)
     response=app.response_class(payload,mimetype='application/json')
     response.headers['Cache-Control']='private, no-store'
     return response

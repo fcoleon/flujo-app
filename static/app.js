@@ -71,7 +71,7 @@ function syncTaskDraft(draft){
   draft.pendingWork=flushTaskDraft(true,true,draft).then(ok=>{
     draft.pendingWork=null;
     if(pendingTaskDrafts.get(draft.id)!==draft)return;
-    if(ok){pendingTaskDrafts.delete(draft.id);draft.retryDelay=5000}
+    if(ok&&!draft.denied){pendingTaskDrafts.delete(draft.id);draft.retryDelay=5000}
     else if(!draft.conflict&&!draft.denied&&draft.retryable!==false){
       let delay=draft.retryDelay||5000;draft.retryDelay=Math.min(delay*2,60000);
       draft.retryTimer=setTimeout(()=>syncTaskDraft(draft),delay);
@@ -116,7 +116,7 @@ async function closeModal(force=false,animate=!force,fromHistory=false){
   }
   if(overlay?.parentNode===container)overlay.remove();
   else if(!overlay)container.innerHTML='';
-  if(taskOpen&&!container.querySelector('#taskForm')){taskId=null;if(data&&!fromHistory&&isTaskPath(location.pathname))setBoardUrl(active,true)}
+  if(taskOpen&&!container.querySelector('#taskForm')){taskId=null;unavailableTaskId=null;if(data&&!fromHistory&&isTaskPath(location.pathname))setBoardUrl(active,true)}
   automationReturn?.focus();
   return true;
 }
@@ -125,7 +125,33 @@ function normalizeSearch(value){return String(value??'').normalize('NFD').replac
 function matchesSearch(t,query){let q=normalizeSearch(query);return !q||normalizeSearch(t.title).includes(q)||normalizeSearch(descriptionText(t)).includes(q)}
 function avatar(name,id){let user=data?.users?.find(u=>u.id===id),initials=esc((name||'?').split(' ').map(x=>x[0]).join('').slice(0,2).toUpperCase());return `<span class="avatar">${initials}${user?.avatar_version?`<img src="/api/avatar/${id}?v=${esc(user.avatar_version)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">`:''}</span>`}
 function icon(name){return ({grid:'▦',home:'⌂',tasks:'☷',people:'♧',plus:'＋',search:'⌕',more:'···'})[name]||name}
-async function refresh(){let request=++dataRequest,epoch=mutationEpoch,next=await api('data');if(request!==dataRequest||epoch!==mutationEpoch)return;let previous=active;data=next;if(active!==0&&active!=='mine'&&!data.projects.some(p=>p.id===active))active=data.projects[0]?.id??(data.tasks.some(t=>!t.has_projects&&!t.parent_id)?0:null);if(previous!==null&&previous!==active&&location.pathname.startsWith('/board/')){let task=data.tasks.find(t=>t.id===taskId);if(task&&isTaskPath(location.pathname))setTaskUrl(task,true);else setBoardUrl(active,true)}render()}
+let unavailableTaskId=null,completedChildrenParent=null,orphanDone=false,restrictedRecovery=false;
+function dataPath(){if(restrictedRecovery)return 'data';let params=new URLSearchParams(),project=data?.projects.find(p=>p.id===active);if(project&&projectFilters(project).completion==='done')params.set('completed_project_id',project.id);if(active===0&&orphanDone)params.set('completed_project_id',0);if(active==='mine'&&mineIncludeDone)params.set('completed_mine','1');if(taskId&&taskId!==unavailableTaskId){params.set('task_id',taskId);if(completedChildrenParent===taskId)params.set('completed_parent_id',taskId)}return 'data'+(params.size?'?'+params:'')}
+function beginRestrictedRecovery(message){
+  restrictedRecovery=true;completedChildrenParent=null;unavailableTaskId=taskId;
+  if(taskDraft){clearTimeout(taskDraft.timer);clearTimeout(taskDraft.descriptionTimer);taskDraft.denied=true;taskDraft.status.textContent=message+'; conserva y copia tu borrador';pendingTaskDrafts.set(taskDraft.id,taskDraft)}
+  data={...data,projects:[],tasks:[]};
+  document.querySelectorAll('dialog.attachment-viewer').forEach(viewer=>{if(viewer.open)viewer.close();viewer.remove()});
+  closeProjectFilters();closeModal(true,false);let app=$('#app');if(app)app.innerHTML='<p role="alert">El acceso cambió. Actualizando la información disponible…</p>'+(pendingTaskDrafts.size?'<button type="button" onclick="showPendingTaskDrafts()">Ver borradores pendientes</button>':'');
+  toast(message+'; se actualizará la información disponible');
+}
+async function fetchData(path,request,epoch,project=active){
+  try{return await api(path)}catch(err){
+    let params=new URLSearchParams(path.split('?')[1]||''),id=params.get('task_id');
+    let restricted=err.status===403&&(params.has('completed_project_id')||params.has('completed_parent_id'));
+    let missingTask=err.status===400&&err.message==='Tarea no encontrada'&&id;
+    if(data&&(restricted||missingTask)){
+      if(request!==dataRequest||epoch!==mutationEpoch||path!==dataPath()||project!==active)return null;
+      if(missingTask&&String(taskId)!==id)return null;
+      beginRestrictedRecovery(missingTask?'Tarea eliminada o sin acceso':'Acceso cambiado');
+      return await api('data');
+    }
+    throw err;
+  }
+}
+function dataPathMatches(path){if(restrictedRecovery)return true;if(taskId===unavailableTaskId&&taskId){let params=new URLSearchParams(path.split('?')[1]||'');if(params.get('task_id')===String(taskId)){params.delete('task_id');params.delete('completed_parent_id');path='data'+(params.size?'?'+params:'')}}return path===dataPath()}
+function finishRestrictedRecovery(){if(!restrictedRecovery)return;let project=data.projects.find(p=>p.id===active);if(project){let filters=projectFilters(project);filters.completion='open';saveProjectFilters(project,filters)}orphanDone=false;mineIncludeDone=false;restrictedRecovery=false}
+async function refresh(preserveFilters=false){let request=++dataRequest,epoch=mutationEpoch,path=dataPath(),project=active,next=await fetchData(path,request,epoch,project);if(!next||request!==dataRequest||epoch!==mutationEpoch||!dataPathMatches(path)||project!==active)return false;let previous=active;data=next;if(active!==0&&active!=='mine'&&!data.projects.some(p=>p.id===active))active=data.projects[0]?.id??(data.tasks.some(t=>!t.has_projects&&!t.parent_id)?0:null);finishRestrictedRecovery();if(previous!==null&&previous!==active&&location.pathname.startsWith('/board/')){let task=data.tasks.find(t=>t.id===taskId);if(task&&isTaskPath(location.pathname))setTaskUrl(task,true);else setBoardUrl(active,true)}if((preserveFilters||projectFilterPanel)&&projectFilterPanel&&active===project)renderBoard();else render();return true}
 let pollTimer=null,polling=false,pollDelay=5000,versionNotice=false;
 function showNewVersion(){if(versionNotice)return;versionNotice=true;let dialog=document.createElement('dialog');dialog.className='dialog';dialog.setAttribute('aria-labelledby','newVersionTitle');dialog.innerHTML='<h2 id="newVersionTitle">Hay una nueva versión</h2><p>Actualizamos la aplicación. Recarga la página para continuar con la versión más reciente.</p><div class="dialog-actions"><button type="button" class="primary">Recargar ahora</button></div>';document.body.appendChild(dialog);dialog.querySelector('button').onclick=()=>location.reload();dialog.addEventListener('cancel',e=>e.preventDefault());dialog.showModal();dialog.querySelector('button').focus()}
 function schedulePoll(delay=5000){clearTimeout(pollTimer);if(data&&!document.hidden&&navigator.onLine!==false)pollTimer=setTimeout(poll,delay)}
@@ -133,20 +159,21 @@ async function poll(){
   if(polling||!data||document.hidden||navigator.onLine===false)return;
   polling=true;
   try{
-    let revision=await api('revision');if(revision.version&&data.version&&revision.version!==data.version){showNewVersion();return}if(revision.revision==null||data.revision==null)throw Error('Revisión no disponible');
-    if(revision.revision!==data.revision){
-      let request=++dataRequest,epoch=mutationEpoch,next=await api('data');
+    let revision=await api('revision');if(revision.version&&data.version&&revision.version!==data.version){showNewVersion();return}if(revision.revision==null||data.revision==null&&!restrictedRecovery)throw Error('Revisión no disponible');
+    if(restrictedRecovery||revision.revision!==data.revision){
+      let request=++dataRequest,epoch=mutationEpoch,path=dataPath(),projectId=active,next=await fetchData(path,request,epoch,projectId);
+      if(!next)return;
       if(next.revision==null)throw Error('Revisión no disponible');
-      if(request!==dataRequest||epoch!==mutationEpoch||pendingMutations||document.hidden)return;
+      if(request!==dataRequest||epoch!==mutationEpoch||!dataPathMatches(path)||projectId!==active||pendingMutations||document.hidden)return;
       let task=next.tasks.find(t=>t.id===taskId),project=next.projects.find(p=>p.id===active);
       if(taskDraft&&(!task||!task.can_edit||project?.role==='viewer')){clearTimeout(taskDraft.timer);clearTimeout(taskDraft.descriptionTimer);taskDraft.denied=true;taskDraft.status.textContent='Sin permiso para guardar; conserva y copia tu borrador'}
       // ponytail: postpone replacing interactive DOM until the user finishes; retry on the next poll.
-      if(dragged||listDrag||columnDrag||statusDrag!==null||dragSaving||columnSaving||projectFilterPanel||statusMenu||document.querySelector('dialog[open]')||document.activeElement?.matches('input,textarea,select,[contenteditable="true"]')&&$('#app')?.contains(document.activeElement))return;
-      if($('#modal .overlay')&&!$('#taskForm'))return;
-      if($('#task-panel-comentarios .comment-edit-form'))return;
-      if(taskDraft&&task&&((document.activeElement===taskDraft.title&&task.title_version!==taskDraft.titleVersion)||(document.activeElement===taskDraft.editor&&task.description_version!==taskDraft.descriptionVersion)))return;
+      if(!restrictedRecovery&&(dragged||listDrag||columnDrag||statusDrag!==null||dragSaving||columnSaving||projectFilterPanel||statusMenu||document.querySelector('dialog[open]')||document.activeElement?.matches('input,textarea,select,[contenteditable="true"]')&&$('#app')?.contains(document.activeElement)))return;
+      if(!restrictedRecovery&&$('#modal .overlay')&&!$('#taskForm'))return;
+      if(!restrictedRecovery&&$('#task-panel-comentarios .comment-edit-form'))return;
+      if(!restrictedRecovery&&taskDraft&&task&&((document.activeElement===taskDraft.title&&task.title_version!==taskDraft.titleVersion)||(document.activeElement===taskDraft.editor&&task.description_version!==taskDraft.descriptionVersion)))return;
       let id=taskId,list=$('#activityList'),commentsPanel=$('#task-panel-comentarios');
-      if(id&&task&&list&&!commentsPanel?.querySelector('.comment-edit-form')){
+      if(!restrictedRecovery&&id&&task&&list&&!commentsPanel?.querySelector('.comment-edit-form')){
         let [history,comments]=await Promise.all([api('history/'+id),api('comments/'+id)]);
         if(request!==dataRequest||epoch!==mutationEpoch||taskId!==id||!list.isConnected)return;
         let commentsList=commentsPanel?.querySelector('.comment, .muted')?.parentElement;
@@ -159,7 +186,7 @@ async function poll(){
         if(draft.title.value.trim()===draft.savedTitle&&document.activeElement!==draft.title){draft.title.value=task.title;draft.savedTitle=task.title;draft.titleVersion=task.title_version}
         if(draft.editor.innerHTML===draft.savedDescription&&document.activeElement!==draft.editor){let temp=document.createElement('div');if(task.description_format==='html')temp.innerHTML=task.description||'';else temp.textContent=task.description||'';draft.editor.innerHTML=temp.innerHTML;draft.savedDescription=temp.innerHTML;draft.descriptionVersion=task.description_version}
       }
-      data=next;if(active!==0&&active!=='mine'&&!next.projects.some(p=>p.id===active))active=next.projects[0]?.id??0;render();
+      let recovering=restrictedRecovery;data=next;if(active!==0&&active!=='mine'&&!next.projects.some(p=>p.id===active))active=next.projects[0]?.id??0;finishRestrictedRecovery();if(recovering&&active!==projectId&&location.pathname.startsWith('/board/'))setBoardUrl(active,true);render();
     }
     pollDelay=5000;
   }catch(e){pollDelay=Math.min(pollDelay*2,60000)}finally{polling=false;schedulePoll(pollDelay)}
@@ -168,7 +195,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeou
 window.addEventListener('online',()=>{schedulePoll(0);for(let draft of pendingTaskDrafts.values())syncTaskDraft(draft)});
 window.addEventListener('offline',()=>clearTimeout(pollTimer));
 window.addEventListener('beforeunload',e=>{if(pendingTaskDrafts.size||(taskDraft&&(taskDraft.saving||taskDraft.title.value.trim()!==taskDraft.savedTitle||taskDraft.editor.innerHTML!==taskDraft.savedDescription))){e.preventDefault();e.returnValue=''}});
-async function start(){try{let s=await api('session');if(!s.user)return auth(s.needs_setup,s.allow_self_registration);if(s.blocked)return showBlocked();if(s.must_change_password)return showPasswordChange();await refresh();await openDeepLink();schedulePoll()}catch(e){toast(e.message)}}
+async function start(){try{let s=await api('session');if(!s.user)return auth(s.needs_setup,s.allow_self_registration);if(s.blocked)return showBlocked();if(s.must_change_password)return showPasswordChange();await refresh();await openDeepLink();if(dataPath().includes('completed_'))await refresh();schedulePoll()}catch(e){toast(e.message)}}
 function auth(setup,allowSignup=false,signup=false){
   let creating=setup||signup;
   $('#app').innerHTML=`<div class="auth"><div class="auth-art"><div class="brand light"><span class="brandmark" aria-hidden="true"></span> flujo<span class="brand-dot">.</span></div><div><div class="art-label">UN LUGAR PARA AVANZAR</div><h1>El trabajo fluye<br>mejor en equipo<span>.</span></h1><p>Organiza las ideas, conecta a las personas y lleva cada proyecto hacia adelante.</p><div class="art-cards"><div>✳ <b>Grandes ideas</b><small>Todo empieza por aquí</small></div><div>✓ <b>Mejor trabajo</b><small>Un paso a la vez</small></div></div></div><small>Hecho para los equipos que hacen.</small></div><div class="auth-form"><div class="auth-box"><div class="eyebrow">TU ESPACIO DE TRABAJO</div><h2>${setup?'Comencemos':signup?'Crear cuenta':'Bienvenido de vuelta'}</h2><p>${setup?'Crea la primera cuenta administradora para empezar.':signup?'Crea tu cuenta para ingresar al workspace.':'Ingresa tus datos para continuar con tu trabajo.'}</p><form id="authForm">${creating?'<label>Nombre<input name="name" required autocomplete="name" placeholder="Tu nombre"></label>':''}<label>Usuario<input name="username" required autocomplete="username" placeholder="Tu usuario"></label><label>Contraseña<input name="password" type="password" required minlength="8" autocomplete="${creating?'new-password':'current-password'}" placeholder="Mínimo 8 caracteres"></label>${signup?'<label>Confirmar contraseña<input name="confirm_password" type="password" required minlength="8" autocomplete="new-password"></label>':''}<button class="primary wide">${setup?'Crear workspace':signup?'Crear cuenta':'Iniciar sesión'} <span>→</span></button></form>${allowSignup&&!setup?`<button type="button" class="text-button auth-switch" onclick="auth(false,true,${!signup})">${signup?'Ya tengo una cuenta':'Crear cuenta'}</button>`:''}</div></div></div>`;
@@ -255,11 +282,17 @@ function toggleColumn(id){let list=collapsedColumns(active),next=list.includes(i
 function editColumn(id){
   let p=data.projects.find(x=>x.id===active),col=p?.columns.find(x=>x.id===id);if(p?.role!=='admin'||!col)return;
   formModal('Editar columna',`<label>Nombre<input name="name" required maxlength="100" value="${esc(col.name)}"></label><label>Color del punto<input type="color" name="color" value="${esc(col.color||'#a5a3ab')}"></label>`,b=>api('columns/update',{column_id:id,...b}));
-  let button=document.createElement('button');button.type='button';button.className='task-delete column-delete-button';button.textContent='Borrar columna';button.onclick=()=>confirmDeleteColumn(id);$('#modalForm .dialog-actions').prepend(button);
+  let button=document.createElement('button');button.type='button';button.className='task-delete column-delete-button';button.textContent='Borrar columna';button.onclick=()=>confirmDeleteColumn(id,button);$('#modalForm .dialog-actions').prepend(button);
 }
-function confirmDeleteColumn(id){
+async function confirmDeleteColumn(id,button){
   let project=data.projects.find(p=>p.id===active),column=project?.columns.find(c=>c.id===id);if(project?.role!=='admin'||!column)return;
-  let tasks=listColumnTasks(project.id,id),others=project.columns.filter(c=>c.id!==id),dialog=document.createElement('dialog');
+  let projectId=project.id,summary;if(button){button.disabled=true;button.textContent='Contando tareas…'}
+  try{summary=await api('columns/'+id+'/deletion-summary');if(!Number.isSafeInteger(summary.count)||summary.count<0||typeof summary.token!=='string'||!summary.token)throw Error('Resumen inválido')}
+  catch(err){toast('No se pudo contar las tareas de la columna: '+err.message);return}
+  finally{if(button){button.disabled=false;button.textContent='Borrar columna'}}
+  if(active!==projectId||button&&!button.isConnected)return;
+  project=data.projects.find(p=>p.id===projectId);column=project?.columns.find(c=>c.id===id);if(project?.role!=='admin'||!column)return;
+  let tasks={length:summary.count},others=project.columns.filter(c=>c.id!==id),dialog=document.createElement('dialog');
   dialog.className='dialog confirm-column-delete';dialog.setAttribute('aria-labelledby','deleteColumnTitle');dialog.setAttribute('aria-describedby','deleteColumnDescription');
   dialog.innerHTML=`<form><h2 id="deleteColumnTitle">¿Borrar columna?</h2><p id="deleteColumnDescription">Se eliminará la columna <strong>«${esc(column.name)}»</strong>${tasks.length?`, que contiene ${tasks.length} ${tasks.length===1?'tarea':'tareas'}`:''}.</p>${tasks.length?`<fieldset><legend>Elige qué hacer con sus tareas</legend><label class="column-delete-option"><input type="radio" name="action" value="move" required ${others.length?'':'disabled'}> Dejar las tareas en otra columna</label><label class="column-delete-destination" hidden>Columna de destino<select name="destination_id" disabled><option value="">Selecciona una columna</option>${others.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>${others.length?'':'<p class="muted">No hay otra columna disponible en este tablero.</p>'}<label class="column-delete-option"><input type="radio" name="action" value="remove" required> Sacar las tareas de este proyecto</label><p class="muted">Quedarán sin proyecto si no pertenecen a otro tablero ni heredan uno de una tarea principal.</p><label class="column-delete-option"><input type="radio" name="action" value="delete" required> Eliminar las tareas de esta columna</label><p class="column-delete-warning">Las tareas se eliminarán de todos sus tableros y no podrán recuperarse. Sus subtareas se conservarán como tareas independientes.</p></fieldset>`:''}<p class="column-delete-error" role="alert"></p><div class="dialog-actions"><button type="button" class="outline cancel-button" data-cancel>Cancelar</button><button type="submit" class="task-delete" ${tasks.length?'disabled':''}>Borrar columna</button></div></form>`;
   let warning=dialog.querySelector('.column-delete-warning');if(warning)warning.textContent='Las tareas se eliminarán de todos sus tableros y no podrán recuperarse. Las subtareas que no estén en esta columna se conservarán como tareas independientes.';
@@ -269,8 +302,9 @@ function confirmDeleteColumn(id){
   form.onsubmit=async e=>{
     e.preventDefault();let action=form.querySelector('[name=action]:checked')?.value;if(tasks.length&&(!action||(action==='move'&&!destination.value)))return;
     submit.disabled=cancel.disabled=true;submit.dataset.saving='true';error.textContent='';
-    try{await api('columns/delete',{column_id:id,task_ids:tasks.map(t=>t.id),...(action?{action}:{}),...(action==='move'?{destination_id:Number(destination.value)}:{})})}
-    catch(err){delete submit.dataset.saving;cancel.disabled=false;if(err.message.includes('Las tareas de la columna cambiaron')){submit.dataset.stale='true';try{await refresh()}catch(refreshError){toast('No se pudo actualizar el tablero')}}update();error.textContent=err.message;return}
+    if(active!==projectId||data.projects.find(p=>p.id===projectId)?.role!=='admin'){delete submit.dataset.saving;cancel.disabled=false;submit.dataset.stale='true';update();error.textContent='El tablero o tus permisos cambiaron; vuelve a abrir la confirmación.';return}
+    try{await api('columns/delete',{column_id:id,snapshot_token:summary.token,...(action?{action}:{}),...(action==='move'?{destination_id:Number(destination.value)}:{})})}
+    catch(err){delete submit.dataset.saving;cancel.disabled=false;if(err.status===409||err.message.includes('Las tareas de la columna cambiaron')){submit.dataset.stale='true';try{await refresh()}catch(refreshError){toast('No se pudo actualizar el tablero')}}update();error.textContent=err.message;return}
     dialog.close();await closeModal(false,false);
     try{await refresh();toast('Columna eliminada')}catch(err){toast('Columna eliminada, pero no se pudo actualizar el tablero')}
   };
@@ -308,18 +342,19 @@ function toggleListColumn(button,id){
   }
   if(!reduced)button.foldTimer=setTimeout(()=>{for(let row of rows){row.hidden=collapsed;row.classList.remove('list-folding','list-folded')}},240);
 }
-function listColumnTasks(project,column){return data.tasks.filter(t=>t.placements.some(x=>x.project_id===project&&x.column_id===column)).sort((a,b)=>a.placements.find(x=>x.project_id===project).position-b.placements.find(x=>x.project_id===project).position)}
+function listColumnTasks(project,column,snapshot=data){return snapshot.tasks.filter(t=>t.placements.some(x=>x.project_id===project&&x.column_id===column)).sort((a,b)=>a.placements.find(x=>x.project_id===project).position-b.placements.find(x=>x.project_id===project).position)}
+function visibleColumnTasks(project,column){let p=data.projects.find(p=>p.id===project),filters=projectFilters(p),dates=projectFilterDates(projectFilterDate(new Date()));return listColumnTasks(project,column).filter(t=>matchesSearch(t,filter)&&matchesProjectFilters(t,filters,dates))}
 function taskListCount(task,kind,count){
-  let subtask=kind==='subtareas',label=subtask?(count===1?'subtarea':'subtareas'):(count===1?'comentario':'comentarios');
+  let subtask=kind==='subtareas',label=subtask?(count===1?'subtarea activa':'subtareas activas'):(count===1?'comentario':'comentarios');
   let path=subtask?'M9 6h12M9 12h12M9 18h12M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2':'M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l1.5-3A8.5 8.5 0 1 1 21 11.5Z';
   return `<button type="button" class="task-list-count" onclick="openTask(${task.id},'${kind}')" aria-label="Abrir ${count} ${label} de ${esc(task.title)}"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>${count}</button>`;
 }
 function renderTaskList(){
   let p=data.projects.find(x=>x.id===active),board=$('#board');if(!p||!board)return;
   let writable=p.role!=='viewer',query=normalizeSearch(filter),subtasks=new Map(),collapsed=listCollapsedColumns(p.id),filters=projectFilters(p),dates=projectFilterDates(projectFilterDate(new Date()));
-  for(let task of data.tasks)if(task.parent_id)subtasks.set(task.parent_id,(subtasks.get(task.parent_id)||0)+1);
+  for(let task of data.tasks)if(task.parent_id&&!taskStatus(task)?.is_done)subtasks.set(task.parent_id,(subtasks.get(task.parent_id)||0)+1);
   board.innerHTML=`<div class="task-list-wrap"><table class="task-list"><thead><tr><th scope="col">Tarea</th><th scope="col">Estado</th><th scope="col">Responsable</th><th scope="col">Fecha límite</th><th scope="col">Prioridad</th>${writable?'<th scope="col">Orden y columna</th>':''}</tr></thead>${p.columns.map(column=>{
-    let all=listColumnTasks(p.id,column.id),tasks=all.filter(t=>matchesSearch(t,query)&&matchesProjectFilters(t,filters,dates));
+    let all=visibleColumnTasks(p.id,column.id),tasks=all;
     let hidden=collapsed.includes(column.id);
     return `<tbody data-column="${column.id}" ondragover="listDragOver(event)" ondrop="dropListTask(event)"><tr class="task-list-group"><th colspan="${writable?6:5}" scope="colgroup"><button type="button" class="task-list-toggle" data-name="${esc(column.name)}" aria-label="${hidden?'Expandir':'Contraer'} ${esc(column.name)}" aria-expanded="${!hidden}" onclick="toggleListColumn(this,${column.id})">▾</button><span class="status-dot" style="background:${esc(column.color||'#a5a3ab')}"></span> ${esc(column.name)} <span class="count">${tasks.length}</span>${writable?` <button type="button" class="text-button" onclick="newTask(${column.id})" aria-label="Agregar tarea a ${esc(column.name)}">＋ Agregar tarea</button>`:''}</th></tr>${tasks.map(t=>{
       let editable=writable&&t.can_edit,controls=taskQuickControls(t,editable),index=all.findIndex(x=>x.id===t.id),subtaskCount=subtasks.get(t.id)||0;
@@ -365,27 +400,25 @@ async function dropListTask(e){
   if(!listDrag||listDrag.project!==active)return;
   listDragOver(e);let {id,project,source,placeholder}=listDrag,column=Number(e.currentTarget.dataset.column),next=placeholder.nextElementSibling;
   while(next&&(!next.matches('.task-list-row[data-id]')||next===source))next=next.nextElementSibling;
-  let ids=listColumnTasks(project,column).map(t=>t.id),order=moveOrder(ids,id,next?Number(next.dataset.id):null);
+  let nextId=next?Number(next.dataset.id):null;
   stopListScroll();source.hidden=e.currentTarget.querySelector('.task-list-toggle')?.getAttribute('aria-expanded')==='false';placeholder.replaceWith(source);listDrag=null;dragSaving=true;
-  try{await api('task/move',{id,project_id:project,column_id:column,order});await refresh()}
+  try{let order=moveOrder(listColumnTasks(project,column).map(t=>t.id),id,nextId);await api('task/move',{id,project_id:project,column_id:column,order});await refresh()}
   catch(err){toast(err.message);try{await refresh()}catch(refreshError){toast(refreshError.message)}}finally{dragSaving=false}
 }
 async function moveListTask(id,column,shift,control){
   if(dragSaving)return;let project=active,task=data.tasks.find(t=>t.id===id),placement=task?.placements.find(x=>x.project_id===project);if(!placement)return;
-  let ids=listColumnTasks(project,column).map(t=>t.id),index=ids.indexOf(id);
-  if(shift){let target=index+shift;if(index<0||target<0||target>=ids.length)return;[ids[index],ids[target]]=[ids[target],ids[index]]}
-  else{if(placement.column_id===column)return;ids.push(id)}
+  if(!shift&&placement.column_id===column)return;
   dragSaving=true;control.disabled=true;
-  try{await api('task/move',{id,project_id:project,column_id:column,order:ids});await refresh()}
-  catch(err){toast(err.message);try{await refresh()}catch(refreshError){toast(refreshError.message)}}finally{dragSaving=false}
+  try{let ids=listColumnTasks(project,column).map(t=>t.id);if(shift){let visible=visibleColumnTasks(project,column).map(t=>t.id),visibleIndex=visible.indexOf(id),target=visible[visibleIndex+shift],index=ids.indexOf(id),other=ids.indexOf(target);if(visibleIndex<0||index<0||other<0)return;[ids[index],ids[other]]=[ids[other],ids[index]]}else ids.push(id);await api('task/move',{id,project_id:project,column_id:column,order:ids});await refresh()}
+  catch(err){toast(err.message);try{await refresh()}catch(refreshError){toast(refreshError.message)}}finally{dragSaving=false;control.disabled=false}
 }
 function renderBoard(){
   if(boardView==='list')return renderTaskList();
   saveBoardScroll();
-  let p=data.projects.find(x=>x.id===active),orphan=active===0,board=$('#board');if(!board)return;let subtaskCounts=new Map();for(let task of data.tasks)if(task.parent_id)subtaskCounts.set(task.parent_id,(subtaskCounts.get(task.parent_id)||0)+1);
+  let p=data.projects.find(x=>x.id===active),orphan=active===0,board=$('#board');if(!board)return;let subtaskCounts=new Map();for(let task of data.tasks)if(task.parent_id&&!taskStatus(task)?.is_done)subtaskCounts.set(task.parent_id,(subtaskCounts.get(task.parent_id)||0)+1);
   let query=normalizeSearch(filter),matched=new Map(),filters=p?projectFilters(p):null,dates=filters?projectFilterDates(projectFilterDate(new Date())):null,match=t=>{if(!matched.has(t.id))matched.set(t.id,matchesSearch(t,query)&&(!filters||matchesProjectFilters(t,filters,dates)));return matched.get(t.id)};
-  let scoped=orphan?data.tasks.filter(t=>!t.has_projects&&!t.parent_id):data.tasks.filter(t=>t.placements.some(x=>x.project_id===active));let found=scoped.filter(match).length,count=$('#boardCount');if(count)count.textContent=filter.trim()||(filters&&projectFilterCount(filters))?`${found} de ${scoped.length} ${scoped.length===1?'tarea':'tareas'}`:`${scoped.length} ${scoped.length===1?'tarea':'tareas'}`;
-  if(orphan){let ts=data.tasks.filter(t=>!t.has_projects&&!t.parent_id&&match(t));board.innerHTML=`<div class="orphan-list">${ts.map(t=>card(t,subtaskCounts.get(t.id)||0)).join('')||`<div class="empty-state">${filter.trim()?'No se encontraron tareas.':'No hay tareas sin proyecto.'}</div>`}</div>`;return}
+  let scoped=orphan?data.tasks.filter(t=>!t.has_projects&&!t.parent_id&&!!taskStatus(t)?.is_done===orphanDone):data.tasks.filter(t=>t.placements.some(x=>x.project_id===active)&&(filters.completion==='done'?!!taskStatus(t)?.is_done:!taskStatus(t)?.is_done));let found=scoped.filter(match).length,count=$('#boardCount');if(count)count.textContent=filter.trim()||(filters&&projectFilterCount(filters))?`${found} de ${scoped.length} ${scoped.length===1?'tarea':'tareas'}`:`${scoped.length} ${scoped.length===1?'tarea':'tareas'}`;
+  if(orphan){let ts=scoped.filter(match);board.innerHTML=`<label><input type="checkbox" ${orphanDone?'checked':''} onchange="setOrphanDone(this)"> Mostrar finalizadas</label><div class="orphan-list">${ts.map(t=>card(t,subtaskCounts.get(t.id)||0)).join('')||`<div class="empty-state">${filter.trim()?'No se encontraron tareas.':'No hay tareas sin proyecto.'}</div>`}</div>`;return}
   if(!p)return;let writable=p.role!=='viewer',collapsed=collapsedColumns(p.id);
   board.innerHTML=`<div class="board" data-project="${p.id}" tabindex="0" role="region" aria-label="Columnas del tablero" ondragover="columnDragOver(event)" ondrop="dropColumn(event)">${p.columns.map(c=>{
     let all=data.tasks.filter(t=>t.placements.some(x=>x.project_id===p.id&&x.column_id===c.id));
@@ -396,6 +429,7 @@ function renderBoard(){
   }).join('')}${writable?'<button class="add-column" onclick="newColumn()">＋ &nbsp; Agregar columna</button>':''}</div>`;
   restoreBoardScroll(board.querySelector('.board'));
 }
+async function setOrphanDone(control){orphanDone=control.checked;control.disabled=true;try{await refresh()}catch(err){toast('No se pudieron cargar las tareas: '+err.message);control.disabled=false}}
 function startColumnDrag(e,id){
   if(dragSaving||columnSaving||dragged){e.preventDefault();return}
   e.stopPropagation();columnDrag=id;columnSource=e.currentTarget.closest('.column');e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain','column:'+id);
@@ -420,7 +454,7 @@ async function dropColumn(e){
   source.classList.remove('column-drag-source');columnGhost.replaceWith(source);columnGhost=null;
   let order=[...board.querySelectorAll(':scope > .column[data-column]')].map(c=>Number(c.dataset.column));
   columnSaving=true;endColumnDrag();source.classList.add('column-landed');source.addEventListener('animationend',()=>source.classList.remove('column-landed'),{once:true});
-  try{await api('columns/reorder',{project_id:p,order});data=await api('data')}
+  try{await api('columns/reorder',{project_id:p,order});await refresh()}
   catch(err){toast(err.message);try{await refresh()}catch(refreshError){toast(refreshError.message)}}finally{columnSaving=false}
 }
 
@@ -465,7 +499,7 @@ function openStatusMenu(e,id,detail,field='status'){
     event.stopPropagation();let option=event.target.closest('.status-option');if(!option)return;
     let value=option.dataset.value,property=field==='status'?'status':field==='priority'?'priority':'assignee_id';closeStatusMenu(true);if(value===String((field==='status'?task.status_id:task[property])??''))return;
     if(detail){let control=trigger.closest('form')?.querySelector(field==='status'?'#taskStatusSelect':field==='priority'?'#taskPrioritySelect':'#taskAssigneeSelect');if(control){control.value=value;await saveTaskField(id,property,control)}}
-    else{let subtaskList=trigger.closest?.('#subtaskList');trigger.disabled=true;try{if(field==='status')await api('task/type-status',{id,type_id:task.type_id,status_id:Number(value)});else await api('task/update',{id,[property]:value});await refresh();if(subtaskList?.isConnected)subtaskList.innerHTML=renderSubtasks(data.tasks.filter(t=>t.parent_id===taskId))}catch(err){trigger.disabled=false;toast(err.message)}}
+    else{let subtaskList=trigger.closest?.('#subtaskList');trigger.disabled=true;try{if(field==='status')await api('task/type-status',{id,type_id:task.type_id,status_id:Number(value)});else await api('task/update',{id,[property]:value});await refresh();if(subtaskList?.isConnected)subtaskList.innerHTML=renderSubtasks(visibleSubtasks(taskId));updateSubtaskSummary(taskId)}catch(err){trigger.disabled=false;toast(err.message)}}
   });
   menu.addEventListener('keydown',event=>{
     let options=[...menu.querySelectorAll('.status-option')],index=options.indexOf(document.activeElement);
@@ -523,7 +557,7 @@ function openTaskFromCard(event,id){
 function card(t,subtaskCount=0){
   let p=data.projects.find(x=>x.id===active), editable=t.can_edit&&(!p||p.role!=='viewer'), draggable=editable&&!!p,st=taskStatus(t);
   let {priorityControl,statusControl,dateControl,personControl}=taskQuickControls(t,editable);
-  return `<article class="card" ${draggable?'draggable="true"':''} data-id="${t.id}" ondragstart="dragStart(event,${t.id})" ondragend="endTaskDrag()" onclick="openTaskFromCard(event,${t.id})"><div class="card-top">${statusControl}</div><div class="card-title-row"><h3>${esc(t.title)}</h3>${subtaskCount?`<button type="button" class="card-comments" draggable="false" aria-label="Abrir ${subtaskCount} ${subtaskCount===1?'subtarea':'subtareas'} de ${esc(t.title)}" onclick="event.stopPropagation();openTask(${t.id},'subtareas')" onpointerdown="event.stopPropagation()" ondragstart="event.stopPropagation();event.preventDefault()"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2"/></svg>${subtaskCount}</button>`:''}${t.comment_count?`<button type="button" class="card-comments" draggable="false" aria-label="Abrir ${t.comment_count} ${t.comment_count===1?'comentario':'comentarios'} de ${esc(t.title)}" onclick="event.stopPropagation();openTask(${t.id},'comentarios')" onpointerdown="event.stopPropagation()" ondragstart="event.stopPropagation();event.preventDefault()"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l1.5-3A8.5 8.5 0 1 1 21 11.5Z"/></svg>${t.comment_count}</button>`:''}${data.attachments_enabled&&t.attachment_count?`<button type="button" class="card-comments" draggable="false" aria-label="Abrir ${t.attachment_count} ${t.attachment_count===1?'adjunto':'adjuntos'} de ${esc(t.title)}" onclick="event.stopPropagation();openTask(${t.id})" onpointerdown="event.stopPropagation()" ondragstart="event.stopPropagation();event.preventDefault()"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>${t.attachment_count}</button>`:''}</div>${st?`<div class="task-type-line">${esc(t.task_type.name)}</div>`:''}${t.description?`<p>${esc(descriptionText(t))}</p>`:''}<div class="card-bottom"><div class="card-meta">${dateControl}${priorityControl}</div>${personControl}</div></article>`
+  return `<article class="card" ${draggable?'draggable="true"':''} data-id="${t.id}" ondragstart="dragStart(event,${t.id})" ondragend="endTaskDrag()" onclick="openTaskFromCard(event,${t.id})"><div class="card-top">${statusControl}</div><div class="card-title-row"><h3>${esc(t.title)}</h3>${subtaskCount?`<button type="button" class="card-comments" draggable="false" aria-label="Abrir ${subtaskCount} ${subtaskCount===1?'subtarea activa':'subtareas activas'} de ${esc(t.title)}" onclick="event.stopPropagation();openTask(${t.id},'subtareas')" onpointerdown="event.stopPropagation()" ondragstart="event.stopPropagation();event.preventDefault()"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2"/></svg>${subtaskCount}</button>`:''}${t.comment_count?`<button type="button" class="card-comments" draggable="false" aria-label="Abrir ${t.comment_count} ${t.comment_count===1?'comentario':'comentarios'} de ${esc(t.title)}" onclick="event.stopPropagation();openTask(${t.id},'comentarios')" onpointerdown="event.stopPropagation()" ondragstart="event.stopPropagation();event.preventDefault()"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l1.5-3A8.5 8.5 0 1 1 21 11.5Z"/></svg>${t.comment_count}</button>`:''}${data.attachments_enabled&&t.attachment_count?`<button type="button" class="card-comments" draggable="false" aria-label="Abrir ${t.attachment_count} ${t.attachment_count===1?'adjunto':'adjuntos'} de ${esc(t.title)}" onclick="event.stopPropagation();openTask(${t.id})" onpointerdown="event.stopPropagation()" ondragstart="event.stopPropagation();event.preventDefault()"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>${t.attachment_count}</button>`:''}</div>${st?`<div class="task-type-line">${esc(t.task_type.name)}</div>`:''}${t.description?`<p>${esc(descriptionText(t))}</p>`:''}<div class="card-bottom"><div class="card-meta">${dateControl}${priorityControl}</div>${personControl}</div></article>`
 }
 async function quickUpdate(e,id,field){
   e.stopPropagation();let select=e.currentTarget,t=data.tasks.find(task=>task.id===id),original=field==='status'?String(t.status_id):String(t[field]??'');select.disabled=true;
@@ -598,16 +632,17 @@ async function dropTask(e,col){
   e.preventDefault();if(!dragged||!dragPlaceholder||!dragSource)return;
   dragOver(e);
   let id=dragged,p=data.projects.find(x=>x.id===active),source=dragSource,original=data.tasks.find(t=>t.id===id);
-  let ids=data.tasks.filter(t=>t.id!==id&&t.placements.some(x=>x.project_id===p.id&&x.column_id===col)).sort((a,b)=>a.placements.find(x=>x.project_id===p.id).position-b.placements.find(x=>x.project_id===p.id).position).map(t=>t.id);
+  let ids=listColumnTasks(p.id,col).filter(t=>t.id!==id).map(t=>t.id);
   let next=dragPlaceholder.nextElementSibling;while(next&&(!next.matches('.card[data-id]')||next===source))next=next.nextElementSibling;
-  let order=moveOrder(ids,id,next?Number(next.dataset.id):null);
+  let nextId=next?Number(next.dataset.id):null;
   dragSaving=true;source.classList.remove('drag-source');dragPlaceholder.replaceWith(source);dragPlaceholder=null;
   source.classList.remove('card-landed');void source.offsetWidth;source.classList.add('card-landed');
   source.addEventListener('animationend',()=>source.classList.remove('card-landed'),{once:true});
   endTaskDrag();
   try{
+    let order=moveOrder(ids,id,nextId);
     await api('task/move',{id,project_id:p.id,column_id:col,order});
-    data=await api('data');
+    await refresh();
     let updated=data.tasks.find(t=>t.id===id);
     if(!updated||updated.placements.find(x=>x.project_id===p.id)?.column_id!==col||['assignee_id','due_date','priority','status_id','type_id'].some(field=>updated[field]!==original[field])){render();return}
     document.querySelectorAll('.column[data-column]').forEach(column=>{let count=column.querySelector('.count');if(count){let col=Number(column.dataset.column);count.textContent=column.classList.contains('column-collapsed')?data.tasks.filter(t=>t.placements.some(x=>x.project_id===p.id&&x.column_id===col)).length:column.querySelectorAll('.cards .card[data-id]').length}});
@@ -647,7 +682,7 @@ function projectSettingsKeydown(e){let names=['tablero','usuarios','tipos'],i=na
 
 function newOrphan(){formModal('Nueva tarea sin proyecto','<label>Nombre de la tarea<input name="title" required></label>',b=>api('tasks',b),'',true)}
 function newColumn(){formModal('Nueva columna','<label>Nombre<input name="name" required placeholder="Nombre de la columna"></label>',b=>api('columns',{...b,project_id:active}))}
-function newTask(col){let p=data.projects.find(x=>x.id===active);formModal('Nueva tarea',`<div class="task-create-grid"><label class="task-create-title">Nombre de la tarea<input name="title" required placeholder="¿Qué hay que hacer?"></label><label>Columna<select name="column_id">${p.columns.map(c=>`<option value="${c.id}" ${c.id===col?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label>Tipo de tarea<select name="type_id">${p.types.map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label><label>Responsable<select name="assignee_id"><option value="">Sin asignar</option>${data.users.filter(u=>!u.blocked).map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></label><label>Fecha límite<input type="date" name="due_date"></label></div>`,b=>api('tasks',{...b,project_id:p.id}),'',true)}
+function newTask(col){let p=data.projects.find(x=>x.id===active);formModal('Nueva tarea',`<div class="task-create-grid"><label class="task-create-title">Nombre de la tarea<input name="title" required placeholder="¿Qué hay que hacer?"></label><label>Columna<select name="column_id">${p.columns.map(c=>`<option value="${c.id}" ${c.id===col?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label>Tipo de tarea<select name="type_id">${p.types.map(t=>`<option value="${t.id}" ${t.id===(p.default_type_id||p.types.find(type=>type.is_base)?.id)?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label><label>Responsable<select name="assignee_id"><option value="">Sin asignar</option>${data.users.filter(u=>!u.blocked).map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></label><label>Fecha límite<input type="date" name="due_date"></label></div>`,b=>api('tasks',{...b,project_id:p.id}),'',true)}
 function slackIcon(){return '<img class="slack-icon" src="/static/slack-logo.png" alt="" aria-hidden="true">'}
 function editProfile(){
   formModal('Mi perfil',`<label>Nombre<input name="name" value="${esc(data.user.name)}" autocomplete="name" maxlength="120" required></label><p class="muted profile-password-note">Para cambiar tu contraseña, completa los siguientes campos.</p><label>Contraseña actual<input name="current_password" type="password" autocomplete="current-password"></label><label>Nueva contraseña<input name="new_password" type="password" minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres"></label><label>Confirmar nueva contraseña<input name="confirm_password" type="password" autocomplete="new-password"></label>`,async b=>{await api('profile',b);toast('Perfil actualizado')},'Versión: '+(data.version||'No disponible'))
@@ -759,11 +794,11 @@ function taskTypeLabel(type,t){let options=taskTypeOptions(t),project=data.proje
 async function saveTaskField(id,field,control){
   let task=data.tasks.find(t=>t.id===id);if(!task)return;
   let original=String(field==='type'?task.type_id:field==='status'?task.status_id:task[field]??''),value=control.value;
-  let form=control.form,controls=[...form.querySelectorAll('.task-properties select,.task-properties input,.task-properties .status-trigger')];
+  let form=control.form,focused=document.activeElement,controls=[...form.querySelectorAll('.task-properties select,.task-properties input,.task-properties .status-trigger')];
   controls.forEach(item=>item.disabled=true);
   let draft=field==='assignee_id'?taskDraft:null;
   if(draft){draft.title.readOnly=true;draft.editor.contentEditable='false'}
-  function unlock(){controls.forEach(item=>item.disabled=false);if(draft){draft.title.readOnly=false;draft.editor.contentEditable='true'}}
+  function unlock(){controls.forEach(item=>item.disabled=false);if(draft){draft.title.readOnly=false;draft.editor.contentEditable='true'}if(controls.includes(focused)&&focused.isConnected)focused.focus()}
   if(draft&&!await flushTaskDraft()){control.value=original;unlock();return}
   try{
     if(field==='type')await api('task/type-status',{id,type_id:Number(value)});
@@ -771,8 +806,8 @@ async function saveTaskField(id,field,control){
     else await api('task/update',{id,[field]:value});
   }catch(err){control.value=original;unlock();toast(err.message);return}
   try{
-    await refresh();let updated=data.tasks.find(t=>t.id===id);
-    if(!updated){closeModal(true);toast('Cambio guardado; ya no tienes acceso a la tarea');return}
+    let applied=await refresh();if(applied===false){unlock();toast('Cambio guardado; no se pudo actualizar la tarea');return}let updated=data.tasks.find(t=>t.id===id);
+    if(!updated){if(taskDraft&&taskDraft.id===id){taskDraft.denied=true;taskDraft.status.textContent='Tarea no disponible; conserva y copia tu borrador'}unlock();toast('Cambio guardado; la tarea ya no está disponible');return}
     if(!form.isConnected)return;
     if(field==='type'){
       form.querySelector('#taskTypeSelect').innerHTML=taskTypeOptions(updated).map(type=>`<option value="${type.id}" ${type.id===updated.type_id?'selected':''}>${esc(taskTypeLabel(type,updated))}</option>`).join('');
@@ -784,7 +819,8 @@ async function saveTaskField(id,field,control){
     toast(field==='type'?'Tipo cambiado; estado reiniciado':'Cambio guardado');
   }catch(err){unlock();toast('Cambio guardado, pero no se pudo actualizar el tablero')}
 }
-function renderTypesList(){let p=data.projects.find(x=>x.id===active),panel=$('#project-panel-tipos');if(!p||!panel)return;panel.innerHTML=`<p class="muted project-settings-note">Cada tipo tiene sus propios estados. Una tarea conserva su tipo y estado en todos sus proyectos.</p><div class="type-list">${p.types.map(t=>`<div class="type-list-item"><button type="button" class="type-row" onclick="editType(${t.id})"><span><strong>${esc(t.name)}</strong><small>${t.is_base?'Tipo base · ':''}${t.statuses.length} estados</small></span><span>Editar →</span></button>${t.is_base?'':`<button type="button" class="type-delete" aria-label="Eliminar tipo ${esc(t.name)}" title="Eliminar tipo" onclick="deleteType(${t.id},this)">×</button>`}</div>`).join('')}</div><button type="button" class="primary wide" onclick="newType()">＋ Crear tipo de tarea</button>`}
+function renderTypesList(){let p=data.projects.find(x=>x.id===active),panel=$('#project-panel-tipos');if(!p||!panel)return;panel.innerHTML=`<p class="muted project-settings-note">Cada tipo tiene sus propios estados. Una tarea conserva su tipo y estado en todos sus proyectos.</p><label>Tipo de tarea predeterminado<select aria-label="Tipo de tarea predeterminado" onchange="setDefaultTaskType(this)">${p.types.map(t=>`<option value="${t.id}" ${t.id===(p.default_type_id||p.types.find(type=>type.is_base)?.id)?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label><div class="type-list">${p.types.map(t=>`<div class="type-list-item"><button type="button" class="type-row" onclick="editType(${t.id})"><span><strong>${esc(t.name)}</strong><small>${t.is_base?'Tipo base · ':''}${t.statuses.length} estados</small></span><span>Editar →</span></button>${t.is_base?'':`<button type="button" class="type-delete" aria-label="Eliminar tipo ${esc(t.name)}" title="Eliminar tipo" onclick="deleteType(${t.id},this)">×</button>`}</div>`).join('')}</div><button type="button" class="primary wide" onclick="newType()">＋ Crear tipo de tarea</button>`}
+async function setDefaultTaskType(select){let project=active,previous=data.projects.find(p=>p.id===project);select.disabled=true;try{await api('task-types/default',{project_id:project,type_id:Number(select.value)})}catch(err){if(select.isConnected){select.value=String(previous.default_type_id||previous.types.find(t=>t.is_base)?.id);select.disabled=false}return toast(err.message)}try{await refresh();if(active===project&&select.isConnected)renderTypesList();toast('Tipo predeterminado actualizado')}catch(err){if(select.isConnected)select.disabled=false;toast('Tipo guardado, pero no se pudo actualizar la vista')}}
 async function deleteType(id,button){let p=data.projects.find(x=>x.id===active),type=p?.types.find(t=>t.id===id);if(!type||type.is_base)return;if(!confirm(`¿Eliminar el tipo «${type.name}» y sus estados? Esta acción no se puede deshacer.`))return;button.disabled=true;try{await api('task-types/delete',{id});await refresh();renderTypesList();toast('Tipo eliminado')}catch(err){button.disabled=false;toast(err.message)}}
 function newType(){let panel=$('#project-panel-tipos');panel.innerHTML=`<div class="type-editor-heading"><button type="button" class="text-button" onclick="renderTypesList()">← Tipos de tarea</button><h3>Nuevo tipo de tarea</h3></div><form id="newTypeForm"><label>Nombre del tipo<input name="name" required maxlength="100" placeholder="Ej. Incidencia"></label><div class="dialog-actions"><button type="button" class="outline cancel-button" onclick="renderTypesList()">Cancelar</button><button class="primary">Crear</button></div></form>`;$('#newTypeForm input').focus();$('#newTypeForm').onsubmit=async e=>{e.preventDefault();try{let result=await api('task-types',{project_id:active,...Object.fromEntries(new FormData(e.target))});await refresh();editType(result.id)}catch(err){toast(err.message)}}}
 
@@ -891,7 +927,31 @@ function addDescriptionLink(link=null,editor=$('#descriptionEditor')){
 function pasteDescription(e){e.preventDefault();document.execCommand('insertText',false,e.clipboardData.getData('text/plain'))}
 
 async function taskProject(id,p,remove){if(taskDraft&&!await flushTaskDraft())return;try{await api('task/project',{id,project_id:p,remove});await refresh();let task=data.tasks.find(t=>t.id===id);if(task){if(!task.has_projects&&active!=='mine'){active=0;boardView='board';filter='';if(!isTaskPath(location.pathname))setBoardUrl(0,true);render()}await openTask(id)}else{closeModal();toast('La tarea ya no está disponible para tu usuario')}}catch(e){toast(e.message)}}
-function renderSubtasks(subs){let project=data.projects.find(p=>p.id===active);return subs.map(s=>{let editable=s.can_edit&&(!project||project.role!=='viewer'),status=taskStatus(s);return `<div class="subtask"><button type="button" class="subtask-title" onclick="openTask(${s.id})"><span class="subtask-dot" ${status?`style="background:${esc(status.color)}"`:''} aria-hidden="true"></span>${esc(s.title)}</button><div class="subtask-meta">${status?statusButton(s,editable):''}${assigneeButton(s,editable,false,true)}</div><button type="button" class="subtask-arrow" aria-label="Abrir ${esc(s.title)}" onclick="openTask(${s.id})">→</button></div>`}).join('')||'<p class="muted">Aún no hay subtareas.</p>'}
+function renderSubtasks(subs){let project=data.projects.find(p=>p.id===active);return subs.map(s=>{let editable=s.can_edit&&(!project||project.role!=='viewer'),status=taskStatus(s);return `<div class="subtask"><button type="button" class="subtask-title" onclick="openTask(${s.id})"><span class="subtask-dot" ${status?`style="background:${esc(status.color)}"`:''} aria-hidden="true"></span>${esc(s.title)}</button><div class="subtask-meta">${status?statusButton(s,editable):''}${assigneeButton(s,editable,false,true)}</div><button type="button" class="subtask-arrow" aria-label="Abrir ${esc(s.title)}" onclick="openTask(${s.id})">→</button></div>`}).join('')||'<p class="muted">No hay subtareas para mostrar.</p>'}
+function visibleSubtasks(id){return data.tasks.filter(t=>t.parent_id===id&&(completedChildrenParent===id||!taskStatus(t)?.is_done))}
+let subtaskSummaryRequest=0;
+async function updateSubtaskSummary(id){
+  let status=$('#subtaskSummary'),tab=$('#task-tab-subtareas');if(!status)return;
+  let request=++subtaskSummaryRequest;status.textContent='Contando subtareas…';
+  try{let summary=await api('tasks/'+id+'/children-summary');if(request!==subtaskSummaryRequest||taskId!==id||!status.isConnected)return;
+    if(!Number.isSafeInteger(summary.active)||!Number.isSafeInteger(summary.completed))throw Error('Resumen inválido');
+    status.textContent=`${summary.active} activas · ${summary.completed} finalizadas`;if(tab)tab.textContent=`Subtareas (${summary.active+summary.completed})`;
+  }catch(err){if(request===subtaskSummaryRequest&&taskId===id&&status.isConnected)status.textContent='No se pudo contar las subtareas: '+err.message}
+}
+function setupSubtaskLoading(id){
+  let list=$('#subtaskList');if(!list)return;
+  list.insertAdjacentHTML('beforebegin','<p id="subtaskSummary" role="status" aria-live="polite"></p><label><input id="includeCompletedChildren" type="checkbox"> Incluir subtareas finalizadas</label><p id="subtaskLoadStatus" role="status" aria-live="polite"></p>');
+  let check=$('#includeCompletedChildren'),status=$('#subtaskLoadStatus');check.checked=completedChildrenParent===id;
+  list.innerHTML=renderSubtasks(visibleSubtasks(id));updateSubtaskSummary(id);
+  check.onchange=async()=>{
+    completedChildrenParent=check.checked?id:null;let selected=check.checked;
+    list.innerHTML=renderSubtasks(visibleSubtasks(id));status.textContent='Cargando subtareas…';
+    try{let applied=await refresh(true);if(taskId!==id||!check.isConnected||check.checked!==selected)return;
+      if(!applied)throw Error('La vista cambió; vuelve a intentarlo');
+      list.innerHTML=renderSubtasks(visibleSubtasks(id));status.textContent='';updateSubtaskSummary(id);
+    }catch(err){if(taskId===id&&check.isConnected&&check.checked===selected)status.textContent='No se pudieron cargar las subtareas: '+err.message}
+  };
+}
 function newSubtask(){let form=$('#subtaskForm');if(!form)return;$('#addSubtask').hidden=true;form.hidden=false;form.elements.title.focus()}
 function setupSubtaskForm(id){
   let form=$('#subtaskForm'),input=form.elements.title,button=form.querySelector('button'),add=$('#addSubtask');
@@ -900,10 +960,11 @@ function setupSubtaskForm(id){
   form.onsubmit=async e=>{e.preventDefault();let title=input.value.trim();if(!title){input.focus();return}button.disabled=true;input.disabled=true;
     try{await api('tasks',{title,parent_id:id})}catch(err){button.disabled=false;input.disabled=false;toast(err.message);return}
     form.reset();form.hidden=true;add.hidden=false;button.disabled=false;input.disabled=false;
-    try{await refresh();if(form.isConnected&&taskId===id){let subs=data.tasks.filter(t=>t.parent_id===id);$('#subtaskList').innerHTML=renderSubtasks(subs);$('#task-tab-subtareas').textContent=`Subtareas (${subs.length})`;add.focus()}toast('Subtarea creada')}catch(err){toast('Subtarea creada, pero no se pudo actualizar el tablero')}
+    try{await refresh();if(form.isConnected&&taskId===id){let subs=visibleSubtasks(id);$('#subtaskList').innerHTML=renderSubtasks(subs);updateSubtaskSummary(id);add.focus()}toast('Subtarea creada')}catch(err){toast('Subtarea creada, pero no se pudo actualizar el tablero')}
   };
 }
 let mineBoard='all',mineSearch='',mineIncludeDone=false,mineGroup='none';
+async function setMineIncludeDone(control){mineIncludeDone=control.checked;control.disabled=true;let results=$('#myTaskResults');if(results)results.innerHTML='<p role="status">Cargando tareas…</p>';try{await refresh()}catch(err){if(control.isConnected){control.disabled=false;if(results)results.innerHTML='<p role="alert">No se pudieron cargar las tareas. Cambia el filtro para reintentar.</p>'}toast('No se pudieron cargar las tareas: '+err.message)}}
 function myTasks(){
   let priority={Alta:0,Normal:1,Baja:2};
   return data.tasks.filter(t=>t.assignee_id===data.user.id&&(mineIncludeDone||!taskStatus(t)?.is_done)&&matchesSearch(t,mineSearch)&&
@@ -932,7 +993,7 @@ function renderMyTaskResults(){
 function renderMyTasks(){
   if(mineBoard!=='all'&&mineBoard!=='none'&&!data.projects.some(p=>String(p.id)===mineBoard))mineBoard='all';
   let main=$('#app main');if(!main)return;main.classList.add('board-main');
-  main.insertAdjacentHTML('beforeend',`<section class="content stats-layout my-tasks"><div class="project-heading"><div class="project-heading-main"><div class="project-title-row"><h1>Mis tareas</h1></div><p>Las tareas asignadas a ti, en todos tus tableros.</p></div></div><div class="my-tasks-filters"><label>Buscar<input type="search" id="myTaskSearch" placeholder="Nombre o descripción" value="${esc(mineSearch)}" oninput="mineSearch=this.value;renderMyTaskResults()"></label><label>Tablero<select aria-label="Filtrar por tablero" onchange="mineBoard=this.value;renderMyTaskResults()"><option value="all" ${mineBoard==='all'?'selected':''}>Todos los tableros</option><option value="none" ${mineBoard==='none'?'selected':''}>Sin proyecto</option>${data.projects.map(p=>`<option value="${p.id}" ${mineBoard===String(p.id)?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><label class="my-tasks-check"><input type="checkbox" ${mineIncludeDone?'checked':''} onchange="mineIncludeDone=this.checked;renderMyTaskResults()"> Incluir finalizadas</label><span id="myTaskCount" class="muted" aria-live="polite"></span></div><div id="board" tabindex="0" role="region" aria-label="Lista de mis tareas"><div id="myTaskResults"></div></div></section>`);
+  main.insertAdjacentHTML('beforeend',`<section class="content stats-layout my-tasks"><div class="project-heading"><div class="project-heading-main"><div class="project-title-row"><h1>Mis tareas</h1></div><p>Las tareas asignadas a ti, en todos tus tableros.</p></div></div><div class="my-tasks-filters"><label>Buscar<input type="search" id="myTaskSearch" placeholder="Nombre o descripción" value="${esc(mineSearch)}" oninput="mineSearch=this.value;renderMyTaskResults()"></label><label>Tablero<select aria-label="Filtrar por tablero" onchange="mineBoard=this.value;renderMyTaskResults()"><option value="all" ${mineBoard==='all'?'selected':''}>Todos los tableros</option><option value="none" ${mineBoard==='none'?'selected':''}>Sin proyecto</option>${data.projects.map(p=>`<option value="${p.id}" ${mineBoard===String(p.id)?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><label class="my-tasks-check"><input type="checkbox" ${mineIncludeDone?'checked':''} onchange="setMineIncludeDone(this)"> Incluir finalizadas</label><span id="myTaskCount" class="muted" aria-live="polite"></span></div><div id="board" tabindex="0" role="region" aria-label="Lista de mis tareas"><div id="myTaskResults"></div></div></section>`);
   let group=document.createElement('label');group.textContent='Agrupar por';let select=document.createElement('select');select.setAttribute('aria-label','Agrupar tareas');select.innerHTML='<option value="none">Sin agrupar</option><option value="due">Vencimiento</option>';select.value=mineGroup;select.onchange=()=>{mineGroup=select.value;renderMyTaskResults()};group.appendChild(select);main.querySelector('.my-tasks-filters').insertBefore(group,main.querySelector('.my-tasks-check'));
   renderMyTaskResults();
 }

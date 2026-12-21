@@ -1,5 +1,5 @@
 const projectFilterCache=new Map();
-function projectFilterDefaults(){return {completion:'all',period:[],assignee:[],type:[],due:'',date:'',priority:[],status:[]}}
+function projectFilterDefaults(){return {completion:'open',period:[],assignee:[],type:[],due:'',date:'',priority:[],status:[]}}
 function projectFilterKey(project){return `flujo:project-filters:${data.user.id}:${project.public_id||project.id}`}
 function projectFilters(project){
   let key=projectFilterKey(project);if(projectFilterCache.has(key))return projectFilterCache.get(key);
@@ -10,7 +10,7 @@ function projectFilters(project){
       result[field]=[...new Set(values.filter(value=>typeof value==='string'&&value&&value!=='all'))];
     }else if(typeof saved[field]==='string')result[field]=saved[field];
   }
-  if(!['all','open','done'].includes(result.completion))result.completion='all';
+  if(!['open','done'].includes(result.completion))result.completion='open';
   result.period=result.period.filter(value=>['today','yesterday','week','month'].includes(value));
   if(!['','none','overdue','today','week','month','date'].includes(result.due))result.due='';
   result.priority=result.priority.filter(value=>['Baja','Normal','Alta'].includes(value));
@@ -20,7 +20,7 @@ function projectFilters(project){
   projectFilterCache.set(key,result);return result;
 }
 function saveProjectFilters(project,filters){try{sessionStorage.setItem(projectFilterKey(project),JSON.stringify(filters))}catch{}}
-function projectFilterCount(filters){return ['assignee','type','priority','status'].filter(field=>filters[field].length).length+(filters.due?1:0)+(filters.completion!=='all'?1:0)}
+function projectFilterCount(filters){return ['assignee','type','priority','status'].filter(field=>filters[field].length).length+(filters.due?1:0)+(filters.completion==='done'?1:0)}
 let projectDateFormatter=null,projectDateTimezone='';
 function projectFilterDate(value){
   let date=new Date(value);if(Number.isNaN(date.getTime()))return '';
@@ -46,7 +46,7 @@ function matchesProjectFilters(task,filters,dates){
   if(filters.due==='none'&&due||filters.due==='overdue'&&(!due||due>=dates.today)||filters.due==='today'&&due!==dates.today||filters.due==='week'&&(!due||due<dates.weekStart||due>dates.weekEnd)||filters.due==='month'&&(!due||!due.startsWith(dates.month+'-'))||filters.due==='date'&&(!filters.date||due!==filters.date))return false;
   return true;
 }
-let projectFilterPanel=null,projectFilterTrigger=null;
+let projectFilterPanel=null,projectFilterTrigger=null,projectFilterLoadRequest=0;
 function closeProjectFilters(restoreFocus=false){
   if(!projectFilterPanel)return;
   if(statusMenu&&projectFilterPanel.contains(statusMenuTrigger))closeStatusMenu();
@@ -91,11 +91,21 @@ function openProjectFilters(button){
     let rect=button.getBoundingClientRect(),height=panel.offsetHeight,width=panel.offsetWidth;panel.style.left=Math.max(8,Math.min(rect.left,window.innerWidth-width-8))+'px';panel.style.top=Math.max(8,Math.min(rect.bottom+6+height<=window.innerHeight-8?rect.bottom+6:rect.top-height-6,window.innerHeight-height-8))+'px';
     let opened=panel.querySelector('.project-multifilter details[open]');if(opened)positionProjectMultiFilter(opened);
   }
-  function apply(){saveProjectFilters(project,filters);sync();renderBoard()}
+  let loadedCompletion=filters.completion;
+  function apply(){
+    saveProjectFilters(project,filters);sync();renderBoard();
+    if(loadedCompletion===filters.completion)return;
+    loadedCompletion=filters.completion;let completion=loadedCompletion,request=++projectFilterLoadRequest,userId=data.user.id;
+    button.setAttribute('aria-busy','true');button.textContent='Cargando tareas…';
+    function current(){return request===projectFilterLoadRequest&&active===project.id&&data?.user.id===userId&&projectFilters(project).completion===completion}
+    function clearBusy(){button.removeAttribute('aria-busy');$('.project-filter-trigger')?.removeAttribute('aria-busy');updateProjectFilterButton(project)}
+    function failed(message){loadedCompletion=null;clearBusy();let board=$('#board');if(board)board.innerHTML='<p role="alert">No se pudieron cargar las tareas. <button type="button" onclick="refresh(true).catch(e=>toast(e.message))">Reintentar</button></p>';toast(message)}
+    refresh(true).then(applied=>{if(current()){if(!applied)failed('La carga cambió; vuelve a intentarlo');else clearBusy()}}).catch(err=>{if(current())failed('No se pudieron cargar las tareas: '+err.message)});
+  }
   panel.addEventListener('change',e=>{let field=e.target.dataset.field;if(!field)return;if(Array.isArray(filters[field]))filters[field]=e.target.checked?[...filters[field].filter(value=>value!==e.target.value),e.target.value]:filters[field].filter(value=>value!==e.target.value);else filters[field]=e.target.value;apply()});
   panel.addEventListener('click',e=>{
     let quick=e.target.closest('[data-quick]');
-    if(quick){let kind=quick.dataset.quick;if(kind==='mine'){let id=String(data.user.id);filters.assignee=filters.assignee.includes(id)?filters.assignee.filter(value=>value!==id):[...filters.assignee,id]}else filters.completion=filters.completion===kind?'all':kind;apply()}
+    if(quick){let kind=quick.dataset.quick;if(kind==='mine'){let id=String(data.user.id);filters.assignee=filters.assignee.includes(id)?filters.assignee.filter(value=>value!==id):[...filters.assignee,id]}else filters.completion=filters.completion===kind?'open':kind;apply()}
     else if(e.target.closest('[data-clear]')){Object.assign(filters,projectFilterDefaults());apply()}
   });
   panel.querySelectorAll('.project-multifilter details').forEach(details=>details.addEventListener('toggle',()=>{

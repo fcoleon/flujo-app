@@ -1,16 +1,16 @@
 // Run with: node tests/test_project_filters.js
 const source=require('fs').readFileSync('static/project-filters.js','utf8');
-let storage=new Map(),active=10,statusMenu=null,statusMenuTrigger=null,renders=0,panel,trigger;
+let storage=new Map(),active=10,statusMenu=null,statusMenuTrigger=null,renders=0,loads=0,panel,trigger,rejectLoad,failNext=false,notices=[],board={innerHTML:''};
 let data={user:{id:9},stats_timezone:'America/Santiago',users:[{id:9,name:'Yo'},{id:8,name:'Otra'}],projects:[],tasks:[]};
 const sessionStorage={getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)};
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function taskStatus(task){return {is_done:task.done}} function renderBoard(){renders++} function closeStatusMenu(){}
+function taskStatus(task){return {is_done:task.done}} function renderBoard(){renders++} function closeStatusMenu(){} function refresh(){loads++;return failNext?new Promise((resolve,reject)=>{rejectLoad=reject}):Promise.resolve(true)} function toast(message){notices.push(message)}
 const controls=['due','date'].map(field=>({dataset:{field},value:''}));
 const quicks=['open','mine','done'].map(kind=>({dataset:{quick:kind},classList:{toggle(name,on){this.on=on}},setAttribute(){},focus(){}}));
 let period={hidden:false},date={hidden:false};
 const document={body:{appendChild(){}},createElement(){return panel={style:{},offsetHeight:400,offsetWidth:360,handlers:{},setAttribute(){},remove(){},contains(){return false},addEventListener(name,fn){this.handlers[name]=fn},querySelectorAll(selector){return selector==='[data-field]'?controls:selector==='[data-quick]'?quicks:[]},querySelector(selector){return selector==='[data-period]'?period:selector==='[data-date]'?date:selector==='[data-quick]'?quicks[0]:null}}},addEventListener(){},removeEventListener(){}};
 const window={innerWidth:1000,innerHeight:800,addEventListener(){},removeEventListener(){}};
-const $=selector=>selector==='.project-filter-trigger'?trigger:null;
+const $=selector=>selector==='.project-filter-trigger'?trigger:selector==='#board'?board:null;
 const assert=(value,message)=>{if(!value)throw Error(message)};
 eval(source+`
   let type={id:4,name:'Tipo',statuses:[{id:7,name:'Listo'}]},project={id:10,public_id:'p1',types:[type]};data.projects=[project];
@@ -36,7 +36,7 @@ eval(source+`
   storage.set(projectFilterKey(project),JSON.stringify({assignee:'9',priority:'Alta',period:'today'}));projectFilterCache.clear();
   assert(projectFilters(project).assignee[0]==='9'&&projectFilters(project).priority[0]==='Alta'&&projectFilters(project).period[0]==='today','migra filtros anteriores');
   let other={id:11,public_id:'p2',types:[type]};data.projects.push(other);
-  trigger={isConnected:true,classList:{toggle(){}},setAttribute(){},getBoundingClientRect:()=>({left:20,top:10,bottom:30}),focus(){}};
+  trigger={isConnected:true,classList:{toggle(){}},setAttribute(){},removeAttribute(){},getBoundingClientRect:()=>({left:20,top:10,bottom:30}),focus(){}};
   active=11;openProjectFilters(trigger);assert(panel.innerHTML.includes('Tipo · Listo')&&panel.innerHTML.includes('Fecha específica'),'muestra filtros y estados');
   let menu={style:{},offsetHeight:100},summary={getBoundingClientRect:()=>({left:950,top:700,bottom:730,width:100}),focus(){this.focused=true}},details={querySelector:selector=>selector==='summary'?summary:menu};
   positionProjectMultiFilter(details);
@@ -50,9 +50,14 @@ eval(source+`
   panel.handlers.change({target:{dataset:{field:'type'},value:'4',checked:true}});
   assert(projectFilters(other).assignee.join(',')==='9,8'&&projectFilters(other).type[0]==='4'&&mine.classList.on,'combina selecciones y filtro rápido');
   panel.handlers.change({target:{dataset:{field:'assignee'},value:'9',checked:false}});
-  assert(projectFilters(other).assignee.join(',')==='8'&&!mine.classList.on,'permite deseleccionar una opción');
+  assert(projectFilters(other).assignee.join(',')==='8'&&!mine.classList.on&&loads===0,'filtros locales no recargan ni cierran el panel');
   let done=quicks.find(q=>q.dataset.quick==='done');panel.handlers.click({target:{closest:s=>s==='[data-quick]'?done:null}});
-  assert(projectFilters(other).completion==='done'&&!period.hidden,'ofrece períodos al elegir finalizadas');
+  assert(projectFilters(other).completion==='done'&&!period.hidden&&loads===1,'ofrece períodos y carga finalizadas');
   panel.handlers.click({target:{closest:s=>s==='[data-clear]'?{}:null}});
   assert(projectFilterCount(projectFilters(other))===0&&renders===6,'elimina todos los filtros');
+  failNext=true;panel.handlers.click({target:{closest:s=>s==='[data-quick]'?done:null}});
+  closeProjectFilters();rejectLoad(Error('sin conexión'));
+  Promise.resolve().then(()=>Promise.resolve()).then(()=>{
+    assert(board.innerHTML.includes('role="alert"')&&board.innerHTML.includes('Reintentar')&&notices.some(message=>message.includes('sin conexión')),'error visible aunque se haya cerrado el panel');
+  }).catch(error=>{console.error(error);process.exitCode=1});
 `);

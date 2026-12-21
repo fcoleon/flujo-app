@@ -59,6 +59,53 @@ class TaskTypesTest(unittest.TestCase):
         self.assertEqual(self.post('tasks',{'title':'Responsable inválido','project_id':1,'column_id':1,'assignee_id':'999'})[0],400)
         self.assertEqual(self.post('tasks',{'title':'Fecha inválida','project_id':1,'column_id':1,'due_date':'mañana'})[0],400)
 
+    def test_project_default_type_and_explicit_override(self):
+        with app.db() as c:
+            base=app.ensure_base_type(c,1)
+            custom=app.create_type(c,1,'Incidencia')
+            other=app.create_type(c,2,'Otro tablero')
+        payload={'project_id':1,'type_id':custom}
+        self.assertEqual(self.post('task-types/default',payload,user=2)[0],403)
+        self.assertEqual(self.post('task-types/default',payload,user=3)[0],403)
+        self.assertEqual(self.post('task-types/default',{'project_id':1,'type_id':other})[0],400)
+        self.assertEqual(self.post('task-types/default',payload)[0],200)
+        selected=next(p for p in self.get('data',user=2)[1]['projects'] if p['id']==1)
+        self.assertEqual(selected['default_type_id'],custom)
+        default=self.post('tasks',{'title':'Por defecto','project_id':1,'column_id':1},user=2)[1]['id']
+        explicit=self.post('tasks',{'title':'Elegida','project_id':1,'column_id':1,'type_id':base},user=2)[1]['id']
+        with app.db() as c:
+            rows=c.execute('SELECT type_id,status_id FROM tasks WHERE id IN (?,?) ORDER BY id',(default,explicit)).fetchall()
+            self.assertEqual([r['type_id'] for r in rows],[custom,base])
+            self.assertEqual(rows[0]['status_id'],app.default_status(c,custom))
+        self.assertEqual(self.post('task-types/default',{'project_id':1,'type_id':base})[0],200)
+        again=self.post('tasks',{'title':'Base','project_id':1,'column_id':1})[1]['id']
+        with app.db() as c:
+            self.assertEqual(c.execute('SELECT type_id FROM tasks WHERE id=?',(again,)).fetchone()[0],base)
+
+    def test_deleting_unused_default_reverts_to_base(self):
+        with app.db() as c:
+            base=app.ensure_base_type(c,1)
+            custom=app.create_type(c,1,'Temporal')
+        self.assertEqual(self.post('task-types/default',{'project_id':1,'type_id':custom})[0],200)
+        self.assertEqual(self.post('task-types/delete',{'id':custom})[0],200)
+        with app.db() as c:
+            self.assertIsNone(c.execute('SELECT default_type_id FROM projects WHERE id=1').fetchone()[0])
+        created=self.post('tasks',{'title':'Después','project_id':1,'column_id':1})[1]['id']
+        with app.db() as c:
+            self.assertEqual(c.execute('SELECT type_id FROM tasks WHERE id=?',(created,)).fetchone()[0],base)
+
+    def test_default_type_migration_keeps_existing_projects(self):
+        app.DB=os.path.join(self.tmp.name,'legacy-default.db')
+        with sqlite3.connect(app.DB) as c:
+            c.execute("CREATE TABLE projects(id INTEGER PRIMARY KEY,name TEXT NOT NULL,color TEXT NOT NULL DEFAULT '#7765d7',description TEXT NOT NULL DEFAULT '')")
+            c.execute("INSERT INTO projects(id,name) VALUES(1,'Existente')")
+        app.init()
+        app.init()
+        with app.db() as c:
+            row=c.execute('SELECT name,default_type_id FROM projects WHERE id=1').fetchone()
+            self.assertEqual(tuple(row),('Existente',None))
+            self.assertFalse(c.execute('PRAGMA foreign_key_check').fetchall())
+
     def test_create_task_rolls_back_if_final_notice_fails(self):
         real_role=app.role
         def role(c,u,project):
@@ -678,7 +725,7 @@ class TaskTypesTest(unittest.TestCase):
         with app.db() as c: self.assertIsNone(c.execute('SELECT completed_at FROM tasks WHERE id=?',(tid,)).fetchone()['completed_at'])
         with patch('task_domain.now',return_value='2026-01-07T10:00:00+00:00'), patch('task_routes.now',return_value='2026-01-07T10:00:00+00:00'):
             self.post('task/type-status',{'id':tid,'type_id':task['type_id'],'status_id':done},user=2)
-        task_data=next(t for t in self.get('data',2)[1]['tasks'] if t['id']==tid)
+        task_data=next(t for t in self.get(f'data?task_id={tid}',2)[1]['tasks'] if t['id']==tid)
         self.assertEqual(task_data['completed_at'],'2026-01-07T10:00:00+00:00')
 
     def test_completion_timestamp_migrates_known_history_once(self):

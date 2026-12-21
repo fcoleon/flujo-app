@@ -36,6 +36,23 @@ eval(source.slice(source.indexOf('function updateSyncIndicator('),source.indexOf
     assert(requests.length===6&&requests[5].payload.description==='Segundo'&&requests[5].payload.description_version===1,'al cerrar otra vez conserva la edición posterior');
     requests[5].resolve({description_version:2});await complete;
     assert(!pendingTaskDrafts.has(4)&&repeated.savedDescription==='Segundo','confirma ambas ediciones en orden');
+    let revoked={id:5,ownerId:1,title:{value:'Quinta'},editor:{innerHTML:'Primero'},status:{textContent:''},savedTitle:'Quinta',savedDescription:'Original',titleVersion:0,descriptionVersion:0};
+    taskDraft=revoked;queueTaskDraft(revoked);taskDraft=null;
+    let revocationWork=revoked.pendingWork;revoked.editor.innerHTML='Edición posterior';revoked.denied=true;revoked.status.textContent='Sin acceso';
+    assert(revoked.pendingWork===revocationWork,'mantiene trabajo en vuelo hasta recibir respuesta');
+    requests[6].resolve({description_version:1});await revocationWork;
+    assert(requests.length===7&&pendingTaskDrafts.get(5)===revoked&&!revoked.pendingWork,'revocación impide segundo envío y conserva cola');
+    assert(revoked.savedDescription==='Primero'&&revoked.descriptionVersion===1&&revoked.editor.innerHTML==='Edición posterior','registra solo el envío confirmado y conserva la edición nueva');
+    assert(revoked.status.textContent==='Sin acceso'&&!revoked.retryTimer,'conserva aviso y no reintenta sin permiso');
+    syncTaskDraft(revoked);assert(requests.length===7,'no reanuda mientras siga denegado');
+    revoked.denied=false;syncTaskDraft(revoked);let resumed=revoked.pendingWork;
+    assert(requests.length===8&&requests[7].payload.description==='Edición posterior'&&requests[7].payload.description_version===1,'reanuda con la versión confirmada solo tras levantar la denegación');
+    requests[7].resolve({description_version:2});await resumed;
+    assert(!pendingTaskDrafts.has(5),'retira el borrador solo después de confirmar la edición pendiente');
+    let deniedError={id:6,ownerId:1,title:{value:'Sexta'},editor:{innerHTML:'Cambio'},status:{textContent:'Sin acceso'},savedTitle:'Sexta',savedDescription:'Original',titleVersion:0,descriptionVersion:0};
+    taskDraft=deniedError;queueTaskDraft(deniedError);taskDraft=null;let errorWork=deniedError.pendingWork;deniedError.denied=true;deniedError.status.textContent='Sin acceso';
+    requests[8].reject(Error('sin conexión'));await errorWork;
+    assert(pendingTaskDrafts.has(6)&&!deniedError.retryTimer&&deniedError.status.textContent==='Sin acceso','un fallo tardío no borra el aviso ni activa reintentos');
   }
   run().catch(error=>{if(typeof process!=='undefined'){console.error(error);process.exitCode=1}else{print(error);quit(1)}});
 `);

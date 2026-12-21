@@ -16,7 +16,7 @@ const assert=(value,message)=>{if(!value)throw Error(message)};
 eval(filters.slice(filters.indexOf('const projectFilterCache='),filters.indexOf('let projectFilterPanel='))+
      source.slice(source.indexOf('const listCollapsedState='),source.indexOf('function startColumnDrag('))+`
   let f=projectFilters(data.projects[0]);f.completion='open';f.assignee=['9'];
-  renderBoard();assert(board.innerHTML.includes('Mía')&&!board.innerHTML.includes('De otra persona')&&!board.innerHTML.includes('Finalizada')&&count.textContent.startsWith('1 de 3'),'filtra tarjetas');
+  renderBoard();assert(board.innerHTML.includes('Mía')&&!board.innerHTML.includes('De otra persona')&&!board.innerHTML.includes('Finalizada')&&count.textContent.startsWith('1 de 2'),'filtra tarjetas');
   boardView='list';renderBoard();assert(board.innerHTML.includes('Mía')&&!board.innerHTML.includes('De otra persona')&&!board.innerHTML.includes('Finalizada'),'aplica los mismos filtros en lista');
   f.assignee=['9','8'];renderBoard();assert(board.innerHTML.includes('Mía')&&board.innerHTML.includes('De otra persona')&&!board.innerHTML.includes('Finalizada'),'selección múltiple en lista');
   boardView='board';renderBoard();assert(board.innerHTML.includes('Mía')&&board.innerHTML.includes('De otra persona')&&!board.innerHTML.includes('Finalizada'),'selección múltiple en tablero');
