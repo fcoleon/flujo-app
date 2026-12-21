@@ -2,6 +2,12 @@
 
 Aplicación interna de gestión de tareas con tableros Kanban, un único workspace, Flask y SQLite. En producción usa Gunicorn detrás de Nginx.
 
+## Licencia
+
+El código propio de Flujo se distribuye bajo la [GNU Affero General Public License, versión 3](LICENSE) (AGPL-3.0-only). Permite el uso comercial. Quien distribuya versiones modificadas debe cumplir sus condiciones de código fuente y licencia; quien permita a usuarios interactuar por red con una versión modificada debe ofrecerles el código fuente correspondiente, según la sección 13.
+
+Las dependencias y los recursos de terceros conservan sus respectivas licencias y derechos.
+
 ## Requisitos e inicio
 
 Se requiere Python 3.13 o superior y una base de datos de zonas horarias del sistema. Desde la raíz del proyecto:
