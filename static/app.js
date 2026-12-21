@@ -1009,6 +1009,16 @@ function openProjectMembers(){
   modal(`<div class="dialog-head"><div><div class="eyebrow">${esc(project.name)}</div><h2>Usuarios del proyecto</h2></div><button type="button" aria-label="Cerrar" onclick="closeModal()">×</button></div><div class="people-list">${project.members.map(member=>`<div class="person">${avatar(member.name,member.id)}<div><strong>${esc(member.name)}</strong><small>@${esc(member.username)} · ${esc(roles[member.role]||member.role)}</small></div></div>`).join('')||'<p class="muted">No hay usuarios asociados.</p>'}</div>`);
   let dialog=$('#modal .dialog');dialog?.setAttribute('role','dialog');dialog?.setAttribute('aria-modal','true');dialog?.setAttribute('aria-label','Usuarios del proyecto');dialog?.querySelector('button')?.focus();
 }
+function compactProjectHeader(project){
+  let topbar=$('.topbar'),heading=$('.project-heading'),main=heading?.querySelector('.project-heading-main'),actions=heading?.querySelector('.heading-actions'),breadcrumb=topbar?.querySelector('.breadcrumb'),tabs=$('.tabs');
+  if(!main||!actions||!breadcrumb||!tabs)return;
+  let title=main.querySelector('h1'),settings=title.querySelector('.project-settings-trigger');title.title=project.name;
+  let color=document.createElement('span');color.className='project-color';color.style.backgroundColor=project.color||'#7765d7';color.setAttribute('aria-hidden','true');title.before(color);
+  if(settings){settings.innerHTML='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M10 2h4l.4 2.1 1.6.7 1.8-1.2 2.8 2.8-1.2 1.8.7 1.6L22 10v4l-2.1.4-.7 1.6 1.2 1.8-2.8 2.8-1.8-1.2-1.6.7L14 22h-4l-.4-2.1-1.6-.7-1.8 1.2-2.8-2.8 1.2-1.8-.7-1.6L2 14v-4l2.1-.4.7-1.6-1.2-1.8L6.4 3.4l1.8 1.2 1.6-.7z"/><circle cx="12" cy="12" r="3"/></svg>';title.after(settings)}
+  let description=main.querySelector('p');if(description)description.title=project.description||'';
+  breadcrumb.replaceWith(main);topbar.classList.add('project-topbar');
+  tabs.insertBefore(actions,tabs.querySelector('.project-filter-trigger, .tab-right'));tabs.classList.add('project-tabs');heading.remove();
+}
 function render(){
   closeProjectFilters();renderShell();let p=data.projects.find(x=>x.id===active),heading=$('.project-title-row');
   if(active==='mine')renderMyTasks();
@@ -1022,7 +1032,8 @@ function render(){
       let input=label.querySelector('input');input.value=filter;input.oninput=()=>{filter=input.value;renderTaskList()};$('.topbar .today')?.before(label);
     }
   }
-  if(p&&['admin','editor'].includes(p.role)&&heading){let button=document.createElement('button');button.type='button';button.className='automation-entry';button.textContent='⚡ Automatizaciones';button.onclick=openAutomations;heading.appendChild(button)}
+  if(p&&['admin','editor'].includes(p.role)){let actions=$('.project-heading .heading-actions');if(actions){let button=document.createElement('button');button.type='button';button.className='automation-entry';button.setAttribute('aria-label','Automatizaciones');button.dataset.tooltip='Automatizaciones';button.innerHTML='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7z"/></svg>';button.onclick=openAutomations;actions.appendChild(button)}}
+  if(p)compactProjectHeader(p);
   setupMobileSidebar();
 }
 start();

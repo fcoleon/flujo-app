@@ -1,0 +1,27 @@
+const fs=require('fs'),assert=require('assert');
+const source=fs.readFileSync('static/app.js','utf8');
+const css=fs.readFileSync('static/style.css','utf8');
+let settings={},title={querySelector:()=>settings,after(node){this.next=node},before(node){this.previous=node}},description={},main={querySelector:s=>s==='h1'?title:description};
+const document={createElement:()=>({style:{},setAttribute(name,value){this[name]=value}})};
+let actions={},heading={querySelector:s=>s==='.project-heading-main'?main:actions,remove(){this.removed=true}};
+let breadcrumb={replaceWith(node){this.replaced=node}};
+let classes=new Set(),topbar={querySelector:()=>breadcrumb,classList:{add:name=>classes.add(name)}};
+let filter={},tabs={querySelector:()=>filter,insertBefore(node,before){this.inserted=node;this.before=before},classList:{add:name=>classes.add(name)}};
+const $=selector=>selector==='.topbar'?topbar:selector==='.project-heading'?heading:selector==='.tabs'?tabs:null;
+eval(source.slice(source.indexOf('function compactProjectHeader('),source.indexOf('function render(){'))+`
+  compactProjectHeader({name:'Proyecto largo',description:'Descripción completa',color:'#123456'});
+  assert.strictEqual(breadcrumb.replaced,main);
+  assert.equal(title.title,'Proyecto largo');
+  assert.equal(title.previous.className,'project-color');
+  assert.equal(title.previous.style.backgroundColor,'#123456');
+  assert.equal(title.previous['aria-hidden'],'true');
+  assert.strictEqual(title.next,settings);
+  assert(settings.innerHTML.includes('<svg')&&settings.innerHTML.includes('aria-hidden="true"'));
+  assert.equal(description.title,'Descripción completa');
+  assert.strictEqual(tabs.inserted,actions);
+  assert.strictEqual(tabs.before,filter);
+  assert(classes.has('project-topbar')&&classes.has('project-tabs')&&heading.removed);
+`);
+assert(css.includes('.project-topbar .project-heading-main>p{')&&css.includes('text-overflow:ellipsis'));
+assert(source.includes("button.setAttribute('aria-label','Automatizaciones')"));
+assert(source.includes("button.dataset.tooltip='Automatizaciones'"));
