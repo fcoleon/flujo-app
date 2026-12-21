@@ -101,6 +101,23 @@ def register_api(app, services):
     def data(c,u,b):
         return services.data_response(c,u)
 
+    @route('/columns/<int:column_id>/deletion-summary', snapshot=True)
+    def column_deletion_summary(c,u,b,column_id):
+        response=make_response(project_routes.deletion_summary(c,u,column_id))
+        response.headers['Cache-Control']='private, no-store'
+        return response
+
+    @route('/tasks/<int:task_id>/children-summary', snapshot=True)
+    def task_children_summary(c,u,b,task_id):
+        if not can_task(c,u,task_id): return respond({'error':'Sin acceso'},403)
+        counts={'active':0,'completed':0}
+        for child in c.execute('''SELECT t.id,COALESCE(s.is_done,0) AS is_done FROM tasks t
+                                  LEFT JOIN task_statuses s ON s.id=t.status_id WHERE t.parent_id=?''',(task_id,)):
+            if can_task(c,u,child['id']): counts['completed' if child['is_done'] else 'active']+=1
+        response=make_response(respond(counts))
+        response.headers['Cache-Control']='private, no-store'
+        return response
+
     @route('/analytics')
     def analytics(c,u,b):
         params=request.args.to_dict(flat=False); p=int(params['project_id'][0]); month=params['month'][0]

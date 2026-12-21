@@ -229,12 +229,19 @@ def move_task(c,u,b):
     old = c.execute('SELECT column_id FROM placements WHERE task_id=? AND project_id=?', (tid, p)).fetchone()
     if not old:
         raise ValueError('Tarea no encontrada en el proyecto')
-    existing = {x['task_id'] for x in c.execute('SELECT task_id FROM placements WHERE project_id=? AND column_id=?', (p, col))}
-    expected = existing | {tid}
-    if len(order) != len(expected) or set(order) != expected:
+    existing = c.execute('''SELECT pl.task_id,s.is_done FROM placements pl
+                            JOIN tasks t ON t.id=pl.task_id JOIN task_statuses s ON s.id=t.status_id
+                            WHERE pl.project_id=? AND pl.column_id=? ORDER BY pl.position,pl.task_id''', (p, col)).fetchall()
+    all_ids = {x['task_id'] for x in existing} | {tid}
+    required = {x['task_id'] for x in existing if not x['is_done']} | {tid}
+    if len(order) != len(set(order)) or not required <= set(order) or not set(order) <= all_ids:
         raise ValueError('El tablero cambió; vuelve a intentarlo')
     c.execute('UPDATE placements SET column_id=? WHERE task_id=? AND project_id=?', (col, tid, p))
-    for i, t in enumerate(order):
+    submitted = set(order)
+    remaining = iter(order)
+    merged = [next(remaining) if x['task_id'] in submitted else x['task_id'] for x in existing]
+    merged.extend(remaining)
+    for i, t in enumerate(merged):
         c.execute('UPDATE placements SET position=? WHERE task_id=? AND project_id=?', (i, t, p))
     name = c.execute('SELECT name FROM columns WHERE id=?', (col,)).fetchone()['name']
     record(c, tid, u['id'], 'movió a ' + name if old['column_id'] != col else 'cambió el orden en ' + name)

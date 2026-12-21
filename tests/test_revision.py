@@ -99,6 +99,132 @@ class RevisionTest(unittest.TestCase):
             self.assertEqual(response.status_code,200)
             self.assertEqual(response.json['tasks'][0]['title'],'Inicial')
 
+    def test_completed_scopes_ancestors_permissions_and_cache(self):
+        from cache import Cache
+        with app.db() as c:
+            c.execute("INSERT INTO users(id,name,username,password,salt) VALUES(2,'Lector','lector','','')")
+            c.execute("INSERT INTO sessions(token,user_id,expires_at) VALUES('reader',2,4102444800)")
+            c.execute("INSERT INTO projects(id,name) VALUES(2,'Privado')")
+            c.execute("INSERT INTO members VALUES(1,2,'viewer')")
+            c.execute("INSERT INTO columns(id,project_id,name,position) VALUES(1,1,'A',0),(2,2,'B',0)")
+            typ=app.ensure_base_type(c,None)
+            done=c.execute('SELECT id FROM task_statuses WHERE type_id=? AND is_done=1',(typ,)).fetchone()[0]
+            parent=c.execute("INSERT INTO tasks(title,created_at,type_id,status_id,public_id) VALUES('Padre',?,?,?,?)",(app.now(),typ,done,'parent')).lastrowid
+            c.execute('UPDATE tasks SET parent_id=? WHERE id=?',(parent,self.tid))
+            c.execute('INSERT INTO placements VALUES(?,?,?,?)',(parent,1,1,0))
+            other=c.execute("INSERT INTO tasks(title,created_at,type_id,status_id,assignee_id,public_id) VALUES('Terminada',?,?,?,?,?)",(app.now(),typ,done,2,'done-public')).lastrowid
+            c.execute('INSERT INTO placements VALUES(?,?,?,?)',(other,1,1,1))
+            hidden=c.execute("INSERT INTO tasks(title,created_at,type_id,status_id,public_id) VALUES('Privada',?,?,?,?)",(app.now(),typ,done,'hidden')).lastrowid
+            c.execute('INSERT INTO placements VALUES(?,?,?,?)',(hidden,2,2,0))
+        reader=app.app.test_client();reader.set_cookie('session','reader')
+        cache=Cache({'type':'memcached','host':'localhost','port':11211}); entries={}
+        def call(operation,key,value=None,ttl=None):
+            if operation=='get': return entries.get(key)
+            entries[key]=value
+        with patch.object(app,'CACHE',cache),patch.object(cache,'_call',side_effect=call):
+            ids=lambda url: {t['id'] for t in reader.get(url).json['tasks']}
+            self.assertEqual(ids('/api/data'),{self.tid})
+            child=reader.get('/api/data').json['tasks'][0]
+            self.assertEqual(child['parent'],{'id':parent,'title':'Padre'})
+            self.assertEqual(ids('/api/data?completed_project_id=1'),{self.tid,parent,other})
+            self.assertEqual(ids('/api/data?completed_mine=1'),{self.tid,other})
+            self.assertEqual(ids('/api/data?task_id=done-public'),{self.tid,other})
+            self.assertEqual(ids('/api/data?task_id=parent'),{self.tid,parent})
+            self.assertEqual(reader.get('/api/data?task_id=hidden').status_code,400)
+            self.assertEqual(reader.get('/api/data?completed_project_id=2').status_code,403)
+            self.assertEqual(ids('/api/data'),{self.tid})
+
+    def test_unselected_completed_history_is_not_processed(self):
+        with app.db() as c:
+            typ=app.ensure_base_type(c,None)
+            done=c.execute('SELECT id FROM task_statuses WHERE type_id=? AND is_done=1',(typ,)).fetchone()[0]
+            hidden=c.execute("INSERT INTO tasks(title,created_at,type_id,status_id) VALUES('Oculta',?,?,?)",(app.now(),typ,done)).lastrowid
+            for tid in (self.tid,hidden):
+                c.execute("INSERT INTO history(task_id,message,created_at,status_id) VALUES(?,'estado',?,?)",(tid,app.now(),done))
+        with app.db() as c:
+            queries=[]
+            c.set_trace_callback(queries.append)
+            original=app.metrics.status_time_from_rows
+            with patch.object(app.metrics,'status_time_from_rows',wraps=original) as times:
+                data=app.workspace_data(c,c.execute('SELECT * FROM users WHERE id=1').fetchone(),1)
+            c.set_trace_callback(None)
+            self.assertEqual({t['id'] for t in data['tasks']},{self.tid})
+            self.assertEqual({r['task_id'] for call in times.call_args_list for r in call.args[0]},{self.tid})
+            history_sql=next(q for q in queries if 'SELECT task_id,status_id,created_at,message FROM history' in q)
+            plan=' '.join(row['detail'] for row in c.execute('EXPLAIN QUERY PLAN '+history_sql))
+            self.assertIn('SEARCH history USING INDEX history_task_status (task_id=?)',plan)
+
+    def test_done_parent_context_without_full_row_or_history(self):
+        with app.db() as c:
+            c.execute("INSERT INTO users(id,name,username,password,salt) VALUES(2,'Lector','lector','','')")
+            c.execute("INSERT INTO sessions(token,user_id,expires_at) VALUES('reader',2,4102444800)")
+            c.execute("INSERT INTO projects(id,name) VALUES(2,'Privado')")
+            c.execute("INSERT INTO members VALUES(1,2,'viewer')")
+            c.execute("INSERT INTO columns(id,project_id,name,position) VALUES(1,1,'A',0),(2,2,'B',0)")
+            typ=app.ensure_base_type(c,None)
+            done=c.execute('SELECT id FROM task_statuses WHERE type_id=? AND is_done=1',(typ,)).fetchone()[0]
+            parent=c.execute("INSERT INTO tasks(title,description,created_at,type_id,status_id) VALUES('Secreto','Contenido privado',?,?,?)",(app.now(),typ,done)).lastrowid
+            c.execute('UPDATE tasks SET parent_id=? WHERE id=?',(parent,self.tid))
+            c.execute('INSERT INTO placements VALUES(?,?,?,?)',(parent,2,2,0))
+            c.execute('INSERT INTO placements VALUES(?,?,?,?)',(self.tid,1,1,0))
+            c.execute("INSERT INTO history(task_id,message,created_at,status_id) VALUES(?,'historial secreto',?,?)",(parent,app.now(),done))
+        with app.db() as c:
+            queries=[];c.set_trace_callback(queries.append)
+            with patch.object(app.metrics,'status_time_from_rows',wraps=app.metrics.status_time_from_rows) as times:
+                result=app.workspace_data(c,c.execute('SELECT * FROM users WHERE id=2').fetchone(),1)
+            c.set_trace_callback(None)
+            child=next(t for t in result['tasks'] if t['id']==self.tid)
+            self.assertIsNone(child['parent_id'])
+            self.assertNotIn('parent',child)
+            self.assertNotIn('Secreto',str(result))
+            self.assertNotIn(parent,{r['task_id'] for call in times.call_args_list for r in call.args[0]})
+            details=next(q for q in queries if 'SELECT t.*,' in q)
+            history=next(q for q in queries if 'SELECT task_id,status_id,created_at,message FROM history' in q)
+            self.assertIn('FROM candidates s JOIN tasks',details)
+            self.assertIn('task_id IN candidates',history)
+        reader=app.app.test_client();reader.set_cookie('session','reader')
+        self.assertEqual(reader.get(f'/api/data?task_id={parent}').status_code,400)
+
+    def test_ancestor_cycle_keeps_inherited_permissions(self):
+        with app.db() as c:
+            c.execute("INSERT INTO users(id,name,username,password,salt) VALUES(2,'Lector','lector','','')")
+            c.execute("INSERT INTO members VALUES(1,2,'viewer')")
+            c.execute("INSERT INTO columns(id,project_id,name,position) VALUES(1,1,'A',0)")
+            typ=app.ensure_base_type(c,None)
+            done=c.execute('SELECT id FROM task_statuses WHERE type_id=? AND is_done=1',(typ,)).fetchone()[0]
+            parent=c.execute("INSERT INTO tasks(title,created_at,type_id,status_id,parent_id) VALUES('Padre',?,?,?,?)",(app.now(),typ,done,self.tid)).lastrowid
+            c.execute('UPDATE tasks SET parent_id=? WHERE id=?',(parent,self.tid))
+            c.execute('INSERT INTO placements VALUES(?,?,?,?)',(parent,1,1,0))
+        with app.db() as c:
+            data=app.workspace_data(c,c.execute('SELECT * FROM users WHERE id=2').fetchone(),1)
+            self.assertEqual([t['id'] for t in data['tasks']],[self.tid])
+            self.assertEqual(data['tasks'][0]['inherited_project_ids'],[1])
+            self.assertEqual(data['tasks'][0]['parent'],{'id':parent,'title':'Padre'})
+
+    def test_children_summary_and_completed_children_respect_permissions(self):
+        with app.db() as c:
+            c.execute("INSERT INTO users(id,name,username,password,salt) VALUES(2,'Lector','lector','','')")
+            c.execute("INSERT INTO sessions(token,user_id,expires_at) VALUES('reader',2,4102444800)")
+            c.execute('UPDATE tasks SET assignee_id=2 WHERE id=?',(self.tid,))
+            c.execute("INSERT INTO projects(id,name) VALUES(2,'Privado')")
+            c.execute("INSERT INTO columns(id,project_id,name,position) VALUES(2,2,'Privado',0)")
+            typ=app.ensure_base_type(c,None)
+            done=c.execute('SELECT id FROM task_statuses WHERE type_id=? AND is_done=1',(typ,)).fetchone()[0]
+            completed=c.execute("INSERT INTO tasks(title,created_at,type_id,status_id,parent_id) VALUES('Terminada',?,?,?,?)",(app.now(),typ,done,self.tid)).lastrowid
+            hidden=c.execute("INSERT INTO tasks(title,created_at,type_id,status_id,parent_id) VALUES('Privada',?,?,?,?)",(app.now(),typ,done,self.tid)).lastrowid
+            c.execute('INSERT INTO placements VALUES(?,?,?,?)',(hidden,2,2,0))
+            c.execute("INSERT INTO tasks(title,created_at,type_id,status_id,parent_id) VALUES('Activa',?,?,?,?)",(app.now(),typ,app.default_status(c,typ),self.tid))
+        reader=app.app.test_client();reader.set_cookie('session','reader')
+        summary=reader.get(f'/api/tasks/{self.tid}/children-summary')
+        self.assertEqual(summary.json,{'active':1,'completed':1})
+        self.assertEqual(summary.headers['Cache-Control'],'private, no-store')
+        data=reader.get(f'/api/data?completed_parent_id={self.tid}').json
+        self.assertEqual(data['completed_children_count'],1)
+        self.assertIn(completed,{t['id'] for t in data['tasks']})
+        self.assertNotIn(hidden,{t['id'] for t in data['tasks']})
+        self.assertEqual(reader.get(f'/api/tasks/{hidden}/children-summary').status_code,403)
+        self.assertEqual(reader.get(f'/api/data?completed_parent_id={hidden}').status_code,403)
+
     def test_conflicts_independent_fields_and_atomicity(self):
         client = self.client()
         url = '/api/task/update'
@@ -144,3 +270,27 @@ class RevisionTest(unittest.TestCase):
         app.init()
         with app.db() as c:
             self.assertEqual(c.execute('SELECT title_version FROM tasks').fetchone()[0], 1)
+
+    def test_legacy_indexes_survive_interrupted_and_repeated_init(self):
+        legacy = os.path.join(self.tmp.name, 'legacy-indexes.db')
+        with sqlite3.connect(legacy) as c:
+            c.execute("CREATE TABLE tasks(id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', assignee_id INTEGER, due_date TEXT, priority TEXT NOT NULL DEFAULT 'Normal', parent_id INTEGER, created_at TEXT NOT NULL)")
+            c.execute("CREATE TABLE comments(id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, user_id INTEGER, body TEXT NOT NULL, created_at TEXT NOT NULL)")
+            c.execute("INSERT INTO tasks(id,title,created_at) VALUES(1,'Padre','2020')")
+            c.execute("INSERT INTO tasks(id,title,parent_id,created_at) VALUES(2,'Hija',1,'2020')")
+            c.execute("INSERT INTO comments VALUES(1,2,NULL,'Conservar','2020')")
+        app.DB = legacy
+        with patch.object(app.automations, 'init', side_effect=RuntimeError('interrupción')):
+            with self.assertRaises(RuntimeError):
+                app.init()
+        for attempt in range(2):
+            app.init()
+            with app.db() as c:
+                for index, column in (('comments_task','task_id'),('attachments_task','task_id'),('tasks_parent','parent_id')):
+                    self.assertEqual([row['name'] for row in c.execute(f'PRAGMA index_info({index})')], [column])
+                self.assertEqual(c.execute('SELECT parent_id FROM tasks WHERE id=2').fetchone()[0], 1)
+                self.assertEqual(c.execute('SELECT body FROM comments WHERE id=1').fetchone()[0], 'Conservar')
+                if attempt == 0:
+                    c.execute("INSERT INTO task_attachments VALUES('a',2,NULL,'archivo','clave',1,'2020')")
+                self.assertEqual(c.execute('SELECT storage_key FROM task_attachments WHERE id=?',('a',)).fetchone()[0], 'clave')
+                self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])

@@ -8,7 +8,7 @@ function setPath(path){let parts=path.split('?');location.pathname=parts[0];loca
 const window={addEventListener(name,fn){if(name==='popstate')pop=fn}};
 class URLSearchParams{constructor(s=''){this.items={};if(s)for(let pair of s.replace(/^\?/,'').split('&')){let [k,v]=pair.split('=');this.items[k]=v}}set(k,v){this.items[k]=v}get(k){return this.items[k]||null}toString(){return Object.entries(this.items).map(([k,v])=>k+'='+v).join('&')}}
 class URL{constructor(path,origin){this.path=path;this.origin=origin;this.searchParams=new URLSearchParams()}get href(){let q=this.searchParams.toString();return this.origin+this.path+(q?'?'+q:'')}}
-function render(){} function toast(){} async function closeModal(){return true}
+function render(){} function toast(){} async function closeModal(){return true} async function refresh(){} function $(){return null} function projectFilters(){return {completion:'open'}} let mineIncludeDone=false,orphanDone=false;
 const assert=(value,message)=>{if(!value)throw Error(message)};
 eval(source+`
   async function openTask(id){taskId=id;setTaskUrl(data.tasks.find(t=>t.id===id),openingDeepLink)}

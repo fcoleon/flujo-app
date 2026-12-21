@@ -678,7 +678,7 @@ class TaskTypesTest(unittest.TestCase):
         with app.db() as c: self.assertIsNone(c.execute('SELECT completed_at FROM tasks WHERE id=?',(tid,)).fetchone()['completed_at'])
         with patch('task_domain.now',return_value='2026-01-07T10:00:00+00:00'), patch('task_routes.now',return_value='2026-01-07T10:00:00+00:00'):
             self.post('task/type-status',{'id':tid,'type_id':task['type_id'],'status_id':done},user=2)
-        task_data=next(t for t in self.get('data',2)[1]['tasks'] if t['id']==tid)
+        task_data=next(t for t in self.get(f'data?task_id={tid}',2)[1]['tasks'] if t['id']==tid)
         self.assertEqual(task_data['completed_at'],'2026-01-07T10:00:00+00:00')
 
     def test_completion_timestamp_migrates_known_history_once(self):
