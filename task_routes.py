@@ -29,7 +29,8 @@ def create_task(c,u,b):
     if assignee is not None and (not c.execute('SELECT 1 FROM users WHERE id=?', (assignee,)).fetchone()):
         raise ValueError('Responsable inválido')
     due_date = task_due_date(b.get('due_date'))
-    type_id = integer_field(b['type_id']) if b.get('type_id') else ensure_base_type(c, p)
+    project_default = c.execute('SELECT default_type_id FROM projects WHERE id=?', (p,)).fetchone() if p else None
+    type_id = integer_field(b['type_id']) if b.get('type_id') else (project_default['default_type_id'] if project_default and project_default['default_type_id'] else ensure_base_type(c, p))
     selected = c.execute('SELECT * FROM task_types WHERE id=?', (type_id,)).fetchone()
     if not selected or selected['project_id'] != p:
         raise ValueError('Tipo de tarea inválido para este proyecto')
@@ -57,6 +58,16 @@ def create_task_type(c,u,b):
         raise ValueError('El nombre del tipo es obligatorio y debe tener hasta 100 caracteres')
     type_id = create_type(c, p, name)
     return respond({'id': type_id})
+
+
+def set_default_task_type(c,u,b):
+    p = integer_field(b['project_id'])
+    if role(c, u, p) != 'admin':
+        raise PermissionError('Solo un administrador del proyecto puede configurar tipos')
+    type_id = integer_field(b['type_id'])
+    if not c.execute('SELECT 1 FROM task_types WHERE id=? AND project_id=?', (type_id, p)).fetchone():
+        raise ValueError('Tipo de tarea inválido para este proyecto')
+    c.execute('UPDATE projects SET default_type_id=? WHERE id=?', (type_id, p))
 
 
 def delete_task_type(c,u,b):

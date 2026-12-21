@@ -67,6 +67,8 @@ def init():
                 if column['color'] is None: c.execute('UPDATE columns SET color=? WHERE id=? AND color IS NULL',(COLUMN_COLORS[i%len(COLUMN_COLORS)],column['id']))
         if 'public_id' not in {r['name'] for r in c.execute('PRAGMA table_info(projects)')}:
             c.execute('ALTER TABLE projects ADD COLUMN public_id TEXT')
+        if 'default_type_id' not in {r['name'] for r in c.execute('PRAGMA table_info(projects)')}:
+            c.execute('ALTER TABLE projects ADD COLUMN default_type_id INTEGER REFERENCES task_types(id) ON DELETE SET NULL')
         c.execute('CREATE UNIQUE INDEX IF NOT EXISTS projects_public_id_unique ON projects(public_id)')
         for project in c.execute("SELECT id FROM projects WHERE public_id IS NULL OR public_id=''").fetchall():
             c.execute('UPDATE projects SET public_id=? WHERE id=?',(str(uuid.uuid4()),project['id']))
