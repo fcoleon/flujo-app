@@ -382,6 +382,39 @@ class TaskTypesTest(unittest.TestCase):
         with app.db() as c:
             self.assertEqual(c.execute('SELECT role FROM members WHERE project_id=1 AND user_id=2').fetchone()['role'],'editor')
 
+    def test_blocked_user_cannot_receive_new_assignments(self):
+        task=self.post('tasks',{'title':'Existente','project_id':1,'column_id':1,'assignee_id':2})[1]['id']
+        other=self.post('tasks',{'title':'Otra','project_id':1,'column_id':1})[1]['id']
+        self.assertEqual(self.post('workspace/block',{'user_id':2,'blocked':True})[0],200)
+        self.assertEqual(self.post('tasks',{'title':'Nueva','project_id':1,'column_id':1,'assignee_id':2})[0],400)
+        self.assertEqual(self.post('task/update',{'id':other,'assignee_id':2})[0],400)
+        self.assertEqual(self.post('task/update',{'id':task,'assignee_id':2})[0],200)
+        with app.db() as c:
+            self.assertEqual(c.execute('SELECT assignee_id FROM tasks WHERE id=?',(task,)).fetchone()[0],2)
+            self.assertIsNone(c.execute('SELECT assignee_id FROM tasks WHERE id=?',(other,)).fetchone()[0])
+        self.assertEqual(self.post('workspace/block',{'user_id':2,'blocked':False})[0],200)
+        self.assertEqual(self.post('task/update',{'id':other,'assignee_id':2})[0],200)
+
+    def test_delete_user_preserves_authorship_and_revokes_access(self):
+        task=self.post('tasks',{'title':'Asignada','project_id':1,'column_id':1,'assignee_id':2})[1]['id']
+        self.assertEqual(self.post('comments',{'task_id':task,'body':'Comentario'},user=2)[0],200)
+        client=self.client_for(2)
+        self.assertEqual(client.post('/api/tokens',json={'name':'Agente'}).status_code,200)
+        self.assertEqual(self.post('workspace/delete-user',{'user_id':2},user=3)[0],403)
+        self.assertEqual(self.post('workspace/delete-user',{'user_id':1})[0],400)
+        self.assertEqual(self.post('workspace/delete-user',{'user_id':2})[0],200)
+        self.assertEqual(client.get('/api/data').status_code,401)
+        self.assertEqual(self.post('workspace/block',{'user_id':2,'blocked':False})[0],400)
+        self.assertEqual(self.post('task/update',{'id':task,'assignee_id':2})[0],400)
+        self.assertEqual(self.post('members',{'project_id':1,'user_id':2,'role':'editor'})[0],400)
+        self.assertNotIn(2,[u['id'] for u in self.get('data')[1]['users']])
+        self.assertEqual(self.get('comments/'+str(task))[1][0]['author'],'Editor')
+        with app.db() as c:
+            self.assertEqual(tuple(c.execute('SELECT name,deleted,blocked FROM users WHERE id=2').fetchone()),('Editor',1,1))
+            self.assertIsNone(c.execute('SELECT assignee_id FROM tasks WHERE id=?',(task,)).fetchone()[0])
+            self.assertIsNone(c.execute('SELECT 1 FROM members WHERE user_id=2').fetchone())
+            self.assertIsNotNone(c.execute('SELECT revoked_at FROM mcp_tokens WHERE user_id=2').fetchone()[0])
+
     def test_board_data_includes_comment_counts_for_visible_tasks(self):
         task=self.post('tasks',{'title':'Con comentarios','project_id':1,'column_id':1})[1]['id']
         empty=self.post('tasks',{'title':'Sin comentarios','project_id':1,'column_id':1})[1]['id']

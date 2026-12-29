@@ -155,7 +155,7 @@ def register_api(app, services):
             name=text_field(b,'name').strip()
             if not name or not username or len(pw)<8: raise ValueError('Completa los campos; la contraseña debe tener al menos 8 caracteres')
             s=secrets.token_hex(16); c.execute('INSERT INTO users(name,username,password,salt,admin) VALUES(?,?,?,?,?)',(name,username,hashpw(pw,s),s,int(kind=='setup')))
-        row=c.execute('SELECT * FROM users WHERE username=?',(username,)).fetchone()
+        row=c.execute('SELECT * FROM users WHERE username=? AND deleted=0',(username,)).fetchone()
         password_hash=hashpw(pw,row['salt'] if row else '00'*16)
         if not hmac.compare_digest(row['password'] if row else '0'*64,password_hash) or not row: return respond({'error':'Usuario o contraseña incorrectos'},401)
         token=create_session(c,row['id']); c.commit()
@@ -213,7 +213,7 @@ def register_api(app, services):
         if not c.execute('UPDATE mcp_tokens SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at IS NULL',
                          (now(),tid,u['id'])).rowcount: raise ValueError('Token no encontrado')
     for rule,handler,immediate,validate in (
-        ('/workspace/update',workspace_routes.update_workspace,False,False),('/workspace/block',workspace_routes.block_user,True,True),('/profile',workspace_routes.update_profile,False,False),('/users',workspace_routes.create_user,False,False),
+        ('/workspace/update',workspace_routes.update_workspace,False,False),('/workspace/block',workspace_routes.block_user,True,True),('/workspace/delete-user',workspace_routes.delete_user,True,True),('/profile',workspace_routes.update_profile,False,False),('/users',workspace_routes.create_user,False,False),
         ('/projects',project_routes.create_project,False,False),('/projects/update',project_routes.update_project,False,False),('/members',project_routes.change_member,False,False),('/columns',project_routes.create_column,False,False),('/columns/rename',project_routes.update_column,False,False),('/columns/update',project_routes.update_column,False,False),('/columns/reorder',project_routes.reorder_columns,False,False),('/columns/delete',project_routes.delete_column,True,False),
         ('/tasks',task_routes.create_task,True,False),('/task-types',task_routes.create_task_type,False,False),('/task-types/default',task_routes.set_default_task_type,True,False),('/task-types/delete',task_routes.delete_task_type,True,True),('/task-types/update',task_routes.update_task_type,True,True),('/task/type-status',task_routes.change_task_type_status,True,False),
         ('/task/delete',task_routes.delete_task_request,False,False),('/task/update',task_routes.update_task,True,False),('/task/move',task_routes.move_task,True,False),('/task/project',task_routes.change_task_project,False,False),

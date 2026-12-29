@@ -59,6 +59,7 @@ def change_member(c,u,b):
     if b.get('role') == 'remove':
         c.execute('DELETE FROM members WHERE project_id=? AND user_id=?', (p, integer_field(b['user_id'])))
     elif b.get('role') in ('admin', 'editor', 'viewer'):
+        if not c.execute('SELECT 1 FROM users WHERE id=? AND deleted=0',(integer_field(b['user_id']),)).fetchone(): raise ValueError('Usuario no encontrado')
         c.execute('INSERT INTO members VALUES(?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET role=excluded.role', (p, integer_field(b['user_id']), b['role']))
     else:
         raise ValueError('Rol inválido')

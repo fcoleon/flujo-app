@@ -3,6 +3,7 @@ import secrets
 from validation import integer_field, text_field
 from auth import current_user, hashpw, rotate_session, session_response
 from web_helpers import respond
+from task_domain import record
 
 def update_workspace(c,u,b):
     if not u['admin']: raise PermissionError('Solo un administrador del workspace puede cambiar el nombre')
@@ -16,8 +17,22 @@ def block_user(c,u,b):
     target=integer_field(b['user_id']); blocked=b.get('blocked')
     if type(blocked) is not bool: raise ValueError('Estado de bloqueo inválido')
     if target==u['id']: raise ValueError('No puedes bloquear tu propia cuenta')
-    if not c.execute('SELECT 1 FROM users WHERE id=?',(target,)).fetchone(): raise ValueError('Usuario no encontrado')
+    if not c.execute('SELECT 1 FROM users WHERE id=? AND deleted=0',(target,)).fetchone(): raise ValueError('Usuario no encontrado')
     c.execute('UPDATE users SET blocked=? WHERE id=?',(int(blocked),target))
+
+def delete_user(c,u,b):
+    if not u['admin']: raise PermissionError('Solo un administrador del workspace puede eliminar usuarios')
+    target=integer_field(b['user_id'])
+    if target==u['id']: raise ValueError('No puedes eliminar tu propia cuenta')
+    user=c.execute('SELECT name FROM users WHERE id=? AND deleted=0',(target,)).fetchone()
+    if not user: raise ValueError('Usuario no encontrado')
+    for task in c.execute('SELECT id FROM tasks WHERE assignee_id=?',(target,)).fetchall():
+        c.execute('UPDATE tasks SET assignee_id=NULL WHERE id=?',(task['id'],))
+        record(c,task['id'],u['id'],f"quitó al responsable «{user['name']}» al eliminar su cuenta")
+    c.execute('UPDATE users SET deleted=1,blocked=1,password=?,salt=? WHERE id=?',(secrets.token_hex(32),secrets.token_hex(16),target))
+    c.execute('DELETE FROM sessions WHERE user_id=?',(target,))
+    c.execute('DELETE FROM members WHERE user_id=?',(target,))
+    c.execute("UPDATE mcp_tokens SET revoked_at=datetime('now') WHERE user_id=? AND revoked_at IS NULL",(target,))
 
 
 def update_profile(c,u,b):

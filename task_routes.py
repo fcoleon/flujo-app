@@ -26,7 +26,7 @@ def create_task(c,u,b):
     elif not parent and (not u['admin']):
         raise PermissionError('Solo un administrador puede crear tareas sin proyecto')
     assignee = integer_field(b['assignee_id']) if b.get('assignee_id') else None
-    if assignee is not None and (not c.execute('SELECT 1 FROM users WHERE id=?', (assignee,)).fetchone()):
+    if assignee is not None and (not c.execute('SELECT 1 FROM users WHERE id=? AND blocked=0 AND deleted=0', (assignee,)).fetchone()):
         raise ValueError('Responsable inválido')
     due_date = task_due_date(b.get('due_date'))
     project_default = c.execute('SELECT default_type_id FROM projects WHERE id=?', (p,)).fetchone() if p else None
@@ -199,6 +199,8 @@ def update_task(c,u,b):
                 val = task_priority(b[key])
             if key == 'assignee_id' and val is not None:
                 val = integer_field(val)
+                if str(old[key] or '') != str(val) and not c.execute('SELECT 1 FROM users WHERE id=? AND blocked=0 AND deleted=0',(val,)).fetchone():
+                    raise ValueError('Responsable inválido')
             if key == 'description':
                 if not isinstance(b[key], str):
                     raise ValueError('La descripción debe ser texto')

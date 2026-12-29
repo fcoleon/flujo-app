@@ -6,6 +6,7 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const document={body:{appendChild(){}},activeElement:null,createElement(){return menu={style:{},offsetWidth:200,offsetHeight:150,handlers:{},setAttribute(){},addEventListener(name,fn){this.handlers[name]=fn},querySelector(){return {focus(){}}}}},addEventListener(){}};
 const window={innerWidth:1000,innerHeight:800,addEventListener(){}};
 function closeStatusMenu(){statusMenu=null;statusMenuTrigger=null} function statusMenuOutside(){} function statusMenuScroll(){} function statusMenuResize(){}
+function avatar(name){return name}
 function api(path,body){sent={path,body};return new Promise(()=>{})} function saveTaskField(id,field,control){saved={id,field,value:control.value};return new Promise(()=>{})}
 const assert=(value,message)=>{if(!value)throw Error(message)};
 eval(detail.slice(detail.indexOf('function taskPropertyVisual('),detail.indexOf('function renderTaskProperties('))+
@@ -21,4 +22,7 @@ eval(detail.slice(detail.indexOf('function taskPropertyVisual('),detail.indexOf(
   openStatusMenu({stopPropagation(){},currentTarget:detail},7,true,'priority');
   menu.handlers.click({stopPropagation(){},target:{closest:()=>({dataset:{value:'Baja'}})}});
   assert(saved.id===7&&saved.field==='priority'&&saved.value==='Baja','guarda desde detalle');
+  data.users=[{id:1,name:'Disponible',blocked:0},{id:2,name:'Bloqueado',blocked:1}];
+  openStatusMenu({stopPropagation(){},currentTarget:trigger},7,false,'assignee');
+  assert(menu.innerHTML.includes('Disponible')&&!menu.innerHTML.includes('Bloqueado'),'excluye usuarios bloqueados del selector');
 `);

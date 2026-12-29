@@ -74,6 +74,8 @@ def init():
             c.execute('UPDATE projects SET public_id=? WHERE id=?',(str(uuid.uuid4()),project['id']))
         if 'blocked' not in {r['name'] for r in c.execute('PRAGMA table_info(users)')}:
             c.execute('ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0')
+        if 'deleted' not in {r['name'] for r in c.execute('PRAGMA table_info(users)')}:
+            c.execute('ALTER TABLE users ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
         if 'must_change_password' not in {r['name'] for r in c.execute('PRAGMA table_info(users)')}:
             c.execute('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0')
         if 'avatar_key' not in {r['name'] for r in c.execute('PRAGMA table_info(users)')}:
@@ -483,7 +485,7 @@ def workspace_data(c,u,revision,completed_project_id=None,completed_mine=False,t
         target=next((t for t in tasks if str(t['id'])==task_id or (t['public_id'] or '').lower()==task_id.lower()),None)
         if not target: raise ValueError('Tarea no encontrada')
     base=next(t for t in types.values() if t['project_id'] is None and t['is_base'])
-    result={'attachments_enabled':all(SETTINGS['backblaze'].values()),'user':dict(u),'version':VERSION,'revision':revision,'workspace_name':c.execute("SELECT value FROM app_meta WHERE key='workspace_name'").fetchone()['value'],'users':[dict(x) for x in c.execute('SELECT id,name,username,admin,blocked,substr(avatar_key,9,64) AS avatar_version FROM users ORDER BY name')], 'projects':projects,'tasks':tasks,'stats_timezone':str(STATS_ZONE),'base_type':base}
+    result={'attachments_enabled':all(SETTINGS['backblaze'].values()),'user':dict(u),'version':VERSION,'revision':revision,'workspace_name':c.execute("SELECT value FROM app_meta WHERE key='workspace_name'").fetchone()['value'],'users':[dict(x) for x in c.execute('SELECT id,name,username,admin,blocked,substr(avatar_key,9,64) AS avatar_version FROM users WHERE deleted=0 ORDER BY name')], 'projects':projects,'tasks':tasks,'stats_timezone':str(STATS_ZONE),'base_type':base}
     if completed_parent_id is not None:
         done={s['id'] for t in types.values() for s in t['statuses'] if s['is_done']}
         result['completed_children_count']=sum(t['parent_id']==completed_parent_id and t['status_id'] in done for t in tasks)
