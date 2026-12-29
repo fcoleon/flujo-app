@@ -3,7 +3,7 @@ function boardPath(id){return id==='mine'?'/my-tasks':id===0?'/board/no-project'
 function setBoardUrl(id,replace=false){let url=boardPath(id);if(location.pathname+location.search!==url)history[replace?'replaceState':'pushState'](null,'',url);currentRoute=url}
 function isTaskPath(path){return /^\/t\//.test(path)||/^\/board\/[^/]+\/task\//.test(path)}
 function selectProject(id){active=id;filter='';boardView='board';statsType='';setBoardUrl(id);render();let board=$('#board'),project=data.projects.find(p=>p.id===id),loading=project&&projectFilters(project).completion==='done'||id==='mine'&&mineIncludeDone||id===0&&orphanDone;if(loading&&board)board.innerHTML='<p role="status">Cargando tareas…</p>';refresh().catch(err=>{if(active===id&&loading&&board?.isConnected)board.innerHTML='<p role="alert">No se pudieron cargar las tareas. Vuelve a abrir el tablero.</p>';toast(err.message)})}
-function setBoardView(view){closeStatusMenu();endListDrag();boardView=view;render()}
+function setBoardView(view){closeStatusMenu();endListDrag();let changed=boardView!==view;boardView=view;render();if(changed)$('#board')?.classList.add('view-appear')}
 function taskContextProjects(task){
   if(!task.has_projects)return [];
   return [...new Set([...task.placements.map(x=>x.project_id),...(task.inherited_project_ids||[])])].filter(id=>data.projects.some(p=>p.id===id));
