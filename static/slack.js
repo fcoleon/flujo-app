@@ -13,7 +13,7 @@ function slackSettings(){
   dialog.innerHTML=`<div class="dialog-head"><h2 id="slackTitle" class="slack-heading">${slackIcon()} Slack</h2><button type="button" aria-label="Cerrar">×</button></div><p role="status">Cargando…</p>`;
   document.body.appendChild(dialog);
   function reveal(){if(!opened){opened=true;dialog.showModal();dialog.classList.add('slack-dialog-appear')}}
-  function close(){if(busy)return;if(dirty&&!confirm('¿Descartar los cambios de Slack?'))return;dialog.close()}
+  async function close(){if(busy)return;if(dirty&&!await confirmAction('¿Descartar los cambios de Slack?','Los cambios sin guardar se perderán.','Descartar'))return;if(dialog.isConnected&&!busy)dialog.close()}
   dialog.querySelector('button').onclick=close;dialog.addEventListener('cancel',e=>{e.preventDefault();close()});dialog.addEventListener('close',()=>{dialog.remove();if(previous)previous.hidden=false;returnFocus?.focus()});
   async function load(){
     try{
@@ -28,11 +28,11 @@ function slackSettings(){
     }catch(err){if(dialog.isConnected){dialog.querySelector('[role=status], #slackError').textContent=err.message;reveal()}}
   }
   async function run(action,body={},reload=true){
-    if(busy)return;if(dirty&&action!=='preferences'&&action!=='test'&&action!=='digest/test'&&!confirm('¿Descartar los cambios de Slack?'))return;
+    if(busy)return;if(dirty&&action!=='preferences'&&action!=='test'&&action!=='digest/test'&&!await confirmAction('¿Descartar los cambios de Slack?','Los cambios sin guardar se perderán.','Descartar'))return;if(busy||!dialog.isConnected)return;
     busy=true;dialog.querySelectorAll('button, input, select').forEach(b=>b.disabled=true);let error=dialog.querySelector('#slackError');if(error)error.textContent='';
     try{let result=await api('slack/'+action,body);if(!dialog.isConnected)return;if(action.endsWith('/start')){location.assign(result.url);return}if(action==='preferences'){dirty=false;toast('Preferencias de Slack guardadas')}else if(action==='test'||action==='digest/test')toast(action==='test'?'Prueba de Slack encolada para envío':'Resumen de prueba encolado para envío');else{dirty=false;if(reload)await load()}}
     catch(err){if(dialog.isConnected){if(error)error.textContent=err.message;else toast(err.message)}}finally{busy=false;if(dialog.isConnected)dialog.querySelectorAll('button, input, select').forEach(b=>b.disabled=false)}
   }
-  dialog.addEventListener('click',e=>{let action=e.target.closest('[data-action]')?.dataset.action;if(!action)return;if(action==='close')close();else if((action==='unlink'||action==='disconnect')&&!confirm(action==='unlink'?'¿Desvincular tu cuenta de Slack?':'¿Desconectar Slack del workspace?'))return;else run(action)});
+  dialog.addEventListener('click',async e=>{let action=e.target.closest('[data-action]')?.dataset.action;if(!action||busy)return;if(action==='close')return close();if((action==='unlink'||action==='disconnect')&&!await confirmAction(action==='unlink'?'¿Desvincular tu cuenta de Slack?':'¿Desconectar Slack del workspace?','',action==='unlink'?'Desvincular':'Desconectar'))return;if(dialog.isConnected)return run(action)});
   load();
 }

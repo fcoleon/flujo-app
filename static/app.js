@@ -100,10 +100,27 @@ function showPendingTaskDrafts(){
   });
   dialog.addEventListener('close',()=>dialog.remove());dialog.showModal();dialog.querySelector('.dialog-head button').focus();
 }
+let confirmationDialog=null;
+function confirmAction(title,description='',action='Confirmar'){
+  if(confirmationDialog)return Promise.resolve(false);
+  return new Promise(resolve=>{
+    let dialog=document.createElement('dialog'),returnFocus=document.activeElement;confirmationDialog=dialog;
+    dialog.className='dialog confirm-task-delete';dialog.setAttribute('aria-labelledby','confirmationTitle');
+    dialog.innerHTML=`<h2 id="confirmationTitle">${esc(title)}</h2>${description?`<p>${esc(description)}</p>`:''}<div class="dialog-actions"><button type="button" class="outline cancel-button" data-cancel>Cancelar</button><button type="button" class="task-delete" data-confirm>${esc(action)}</button></div>`;
+    document.body.appendChild(dialog);
+    dialog.querySelector('[data-cancel]').onclick=()=>dialog.close();
+    dialog.querySelector('[data-confirm]').onclick=()=>dialog.close('confirm');
+    dialog.addEventListener('close',()=>{confirmationDialog=null;dialog.remove();if(returnFocus?.isConnected)returnFocus.focus();resolve(dialog.returnValue==='confirm')});
+    dialog.showModal();dialog.querySelector('[data-cancel]').focus();
+  });
+}
 async function closeModal(force=false,animate=!force,fromHistory=false){
   const container=$('#modal'),overlay=container.querySelector('.overlay'),draft=taskDraft;
   const taskOpen=!!overlay?.querySelector('#taskForm');
-  if(!force&&automationDraft&&automationProject?.role==='admin'&&overlay?.querySelector('#automationForm')&&!confirm('¿Descartar los cambios de la automatización?'))return false;
+  if(!force&&automationDraft&&automationProject?.role==='admin'&&overlay?.querySelector('#automationForm')){
+    let draft=automationDraft;if(!await confirmAction('¿Descartar los cambios de la automatización?','Los cambios sin guardar se perderán.','Descartar'))return false;
+    if(overlay!==container.querySelector('.overlay')||draft!==automationDraft)return false;
+  }
   const automationReturn=overlay?.querySelector('.automations')?document.querySelector('.automation-entry'):null;
   if(overlay?.querySelector('.automations'))automationDraft=null;
   if(overlay?.dataset.closing){if(force&&!animate)overlay.remove();return true}
@@ -740,7 +757,7 @@ function mcpTokens(){
     if(copy){try{await navigator.clipboard.writeText(copy);toast('Token copiado')}catch(err){toast(err.message)}return}
     let revoke=e.target.closest('[data-revoke]')?.dataset.revoke;
     if(revoke){
-      if(!confirm('¿Revocar este token? El agente que lo use dejará de tener acceso.'))return;
+      if(!await confirmAction('¿Revocar este token?','El agente que lo use dejará de tener acceso.','Revocar')||!dialog.isConnected)return;
       let button=e.target.closest('button');button.disabled=true;
       try{await api('tokens/revoke',{id:Number(revoke)});let li=button.closest('li');li.classList.add('revoked');button.outerHTML='<span class="mcp-token-state">Revocado</span>'}
       catch(err){button.disabled=false;toast(err.message)}
@@ -757,7 +774,7 @@ function workspaceSettings(){
   if(admin)$('#modal .dialog').insertAdjacentHTML('beforeend',`<div class="detail-section"><button type="button" class="outline slack-entry" onclick="slackSettings()">${slackIcon()} Configurar Slack</button></div>`);
   if(admin)$('#workspaceForm').onsubmit=async e=>{e.preventDefault();let button=e.target.querySelector('button');button.disabled=true;try{await api('workspace/update',Object.fromEntries(new FormData(e.target)));await refresh();workspaceSettings();toast('Nombre actualizado')}catch(err){button.disabled=false;toast(err.message)}};
 }
-async function setWorkspaceBlocked(id,blocked,button){let user=data.users.find(u=>u.id===id);if(!user)return;if(blocked&&!confirm(`¿Bloquear a «${user.name}» del workspace? No podrá acceder a sus datos hasta que lo desbloquees.`))return;button.disabled=true;try{await api('workspace/block',{user_id:id,blocked});await refresh();workspaceSettings();toast(blocked?'Usuario bloqueado':'Usuario desbloqueado')}catch(err){button.disabled=false;toast(err.message)}}
+async function setWorkspaceBlocked(id,blocked,button){let user=data.users.find(u=>u.id===id);if(!user)return;if(blocked&&(!await confirmAction(`¿Bloquear a «${user.name}» del workspace?`,'No podrá acceder a sus datos hasta que lo desbloquees.','Bloquear')||!button.isConnected))return;button.disabled=true;try{await api('workspace/block',{user_id:id,blocked});await refresh();workspaceSettings();toast(blocked?'Usuario bloqueado':'Usuario desbloqueado')}catch(err){button.disabled=false;toast(err.message)}}
 function newUser(){
   modal(`<div class="dialog-head"><h2>Agregar persona</h2><button type="button" aria-label="Cerrar" onclick="closeModal()">×</button></div><form id="newUserForm"><label>Nombre<input name="name" required></label><label>Usuario<input name="username" required></label><label>Contraseña temporal<input name="password" type="password" minlength="8" required></label><p class="muted">Comparte esta contraseña con la persona; deberá cambiarla al ingresar.</p><label class="check"><input type="checkbox" name="admin"> Administrador del workspace</label><div class="dialog-actions"><button type="button" class="outline cancel-button" onclick="workspaceSettings()">Cancelar</button><button class="primary">Crear persona</button></div></form>`);
   let form=$('#newUserForm');form.elements.name.focus();form.onsubmit=async e=>{e.preventDefault();let button=form.querySelector('button[type=submit],button:not([type])'),cancel=form.querySelector('.outline');button.disabled=true;cancel.disabled=true;
@@ -822,7 +839,7 @@ async function saveTaskField(id,field,control){
 }
 function renderTypesList(){let p=data.projects.find(x=>x.id===active),panel=$('#project-panel-tipos');if(!p||!panel)return;panel.innerHTML=`<p class="muted project-settings-note">Cada tipo tiene sus propios estados. Una tarea conserva su tipo y estado en todos sus proyectos.</p><label>Tipo de tarea predeterminado<select aria-label="Tipo de tarea predeterminado" onchange="setDefaultTaskType(this)">${p.types.map(t=>`<option value="${t.id}" ${t.id===(p.default_type_id||p.types.find(type=>type.is_base)?.id)?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label><div class="type-list">${p.types.map(t=>`<div class="type-list-item"><button type="button" class="type-row" onclick="editType(${t.id})"><span><strong>${esc(t.name)}</strong><small>${t.is_base?'Tipo base · ':''}${t.statuses.length} estados</small></span><span>Editar →</span></button>${t.is_base?'':`<button type="button" class="type-delete" aria-label="Eliminar tipo ${esc(t.name)}" title="Eliminar tipo" onclick="deleteType(${t.id},this)">×</button>`}</div>`).join('')}</div><button type="button" class="primary wide" onclick="newType()">＋ Crear tipo de tarea</button>`}
 async function setDefaultTaskType(select){let project=active,previous=data.projects.find(p=>p.id===project);select.disabled=true;try{await api('task-types/default',{project_id:project,type_id:Number(select.value)})}catch(err){if(select.isConnected){select.value=String(previous.default_type_id||previous.types.find(t=>t.is_base)?.id);select.disabled=false}return toast(err.message)}try{await refresh();if(active===project&&select.isConnected)renderTypesList();toast('Tipo predeterminado actualizado')}catch(err){if(select.isConnected)select.disabled=false;toast('Tipo guardado, pero no se pudo actualizar la vista')}}
-async function deleteType(id,button){let p=data.projects.find(x=>x.id===active),type=p?.types.find(t=>t.id===id);if(!type||type.is_base)return;if(!confirm(`¿Eliminar el tipo «${type.name}» y sus estados? Esta acción no se puede deshacer.`))return;button.disabled=true;try{await api('task-types/delete',{id});await refresh();renderTypesList();toast('Tipo eliminado')}catch(err){button.disabled=false;toast(err.message)}}
+async function deleteType(id,button){let p=data.projects.find(x=>x.id===active),type=p?.types.find(t=>t.id===id);if(!type||type.is_base)return;if(!await confirmAction(`¿Eliminar el tipo «${type.name}» y sus estados?`,'Esta acción no se puede deshacer.','Eliminar')||!button.isConnected||active!==p.id)return;button.disabled=true;try{await api('task-types/delete',{id});await refresh();renderTypesList();toast('Tipo eliminado')}catch(err){button.disabled=false;toast(err.message)}}
 function newType(){let panel=$('#project-panel-tipos');panel.innerHTML=`<div class="type-editor-heading"><button type="button" class="text-button" onclick="renderTypesList()">← Tipos de tarea</button><h3>Nuevo tipo de tarea</h3></div><form id="newTypeForm"><label>Nombre del tipo<input name="name" required maxlength="100" placeholder="Ej. Incidencia"></label><div class="dialog-actions"><button type="button" class="outline cancel-button" onclick="renderTypesList()">Cancelar</button><button class="primary">Crear</button></div></form>`;$('#newTypeForm input').focus();$('#newTypeForm').onsubmit=async e=>{e.preventDefault();try{let result=await api('task-types',{project_id:active,...Object.fromEntries(new FormData(e.target))});await refresh();editType(result.id)}catch(err){toast(err.message)}}}
 
 function editType(id){let p=data.projects.find(x=>x.id===active);let original=p.types.find(x=>x.id===id);typeDraft=structuredClone(original);typeDraft.deleted_status_ids=[];renderTypeEditor()}
