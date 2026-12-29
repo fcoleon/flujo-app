@@ -1,11 +1,12 @@
 import re
 import uuid
 import hashlib
+import json
 import automations
 from validation import integer_field, text_field
 from flask import g
-from permissions import role
-from task_domain import ensure_base_type, record, delete_task, automate
+from permissions import role, task_projects
+from task_domain import ensure_base_type, apply_project_base, record, delete_task, automate
 from web_helpers import respond
 
 
@@ -50,6 +51,74 @@ def update_project(c,u,b):
     if 'color' in b and (not isinstance(color, str) or not re.fullmatch('#[0-9a-fA-F]{6}', color)):
         raise ValueError('Color inválido')
     c.execute('UPDATE projects SET name=?,description=?,color=? WHERE id=?', (name, description, color, p))
+
+
+def project_deletion_snapshot(c,project):
+    tasks=c.execute('''WITH RECURSIVE affected(id) AS (
+        SELECT task_id FROM placements WHERE project_id=?
+        UNION SELECT t.id FROM tasks t JOIN affected a ON t.parent_id=a.id
+    ) SELECT t.id,t.parent_id,t.type_id,t.status_id,s.is_done FROM tasks t
+      JOIN task_statuses s ON s.id=t.status_id WHERE t.id IN (SELECT id FROM affected)
+      OR t.type_id IN (SELECT id FROM task_types WHERE project_id=?) ORDER BY t.id''',(project,project)).fetchall()
+    rows=[{'id':t['id'],'parent':t['parent_id'],'type':t['type_id'],'status':t['status_id'],
+           'done':t['is_done'],'projects':sorted(task_projects(c,t['id']))} for t in tasks]
+    revision=c.execute('SELECT revision FROM data_revision WHERE id=1').fetchone()[0]
+    token=hashlib.sha256(json.dumps([revision,rows],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    return rows,token
+
+
+def project_deletion_summary(c,u,project):
+    if not c.execute('SELECT 1 FROM projects WHERE id=?',(project,)).fetchone(): raise ValueError('Proyecto no encontrado')
+    if role(c,u,project)!='admin': raise PermissionError('Solo un administrador del proyecto puede eliminarlo')
+    rows,token=project_deletion_snapshot(c,project)
+    counts={key:{'exclusive':0,'shared':0} for key in ('open','done')}
+    for row in rows:
+        if project in row['projects']:
+            counts['done' if row['done'] else 'open']['shared' if len(row['projects'])>1 else 'exclusive']+=1
+    return respond({'counts':counts,'token':token})
+
+
+def delete_project(c,u,b):
+    project=integer_field(b['project_id'])
+    source=c.execute('SELECT name FROM projects WHERE id=?',(project,)).fetchone()
+    if not source: raise ValueError('Proyecto no encontrado')
+    if role(c,u,project)!='admin': raise PermissionError('Solo un administrador del proyecto puede eliminarlo')
+    rows,token=project_deletion_snapshot(c,project)
+    if b.get('snapshot_token')!=token: raise ValueError('Las tareas del proyecto cambiaron; vuelve a abrir la confirmación')
+    actions=b.get('actions')
+    if not isinstance(actions,dict) or set(actions)!={'open','done'} or any(action not in ('delete','remove','move') for action in actions.values()):
+        raise ValueError('Elige qué hacer con cada grupo de tareas')
+    destination=None
+    if 'move' in actions.values():
+        dest=integer_field(b.get('destination_id'))
+        if dest==project or not c.execute('SELECT 1 FROM projects WHERE id=?',(dest,)).fetchone() or role(c,u,dest) not in ('admin','editor'):
+            raise ValueError('Selecciona un proyecto de destino donde puedas editar')
+        destination=c.execute('SELECT id FROM columns WHERE project_id=? ORDER BY position,id LIMIT 1',(dest,)).fetchone()
+        if not destination: raise ValueError('El proyecto de destino no tiene columnas')
+    for row in rows:
+        if project not in row['projects']: continue
+        action=actions['done' if row['done'] else 'open']
+        if action=='delete' and len(row['projects'])==1:
+            delete_task(c,row['id'],u['id'])
+            continue
+        changed=False
+        if action=='move':
+            c.execute('''INSERT OR IGNORE INTO placements(task_id,project_id,column_id,position)
+                         VALUES(?,?,?,(SELECT COALESCE(MAX(position),-1)+1 FROM placements WHERE column_id=?))''',
+                      (row['id'],dest,destination['id'],destination['id']))
+            changed=apply_project_base(c,row['id'],dest)
+        c.execute('DELETE FROM placements WHERE task_id=? AND project_id=?',(row['id'],project))
+        record(c,row['id'],u['id'],'retiró la tarea del proyecto «'+source['name']+'» al eliminarlo',changed)
+    remaining=c.execute('''SELECT t.id,s.is_done FROM tasks t JOIN task_types ty ON ty.id=t.type_id
+                           JOIN task_statuses s ON s.id=t.status_id WHERE ty.project_id=?''',(project,)).fetchall()
+    for task in remaining:
+        projects=sorted(task_projects(c,task['id'])-{project})
+        type_id=ensure_base_type(c,projects[0] if projects else None)
+        status=c.execute('SELECT id FROM task_statuses WHERE type_id=? AND is_done=? ORDER BY position,id LIMIT 1',(type_id,task['is_done'])).fetchone()
+        if not status: raise ValueError('El tipo base no tiene un estado equivalente')
+        c.execute('UPDATE tasks SET type_id=?,status_id=? WHERE id=?',(type_id,status['id'],task['id']))
+        record(c,task['id'],u['id'],'cambió al tipo base al eliminar el proyecto «'+source['name']+'»',True)
+    c.execute('DELETE FROM projects WHERE id=?',(project,))
 
 
 def change_member(c,u,b):

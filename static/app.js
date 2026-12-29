@@ -693,7 +693,30 @@ function editProject(){
   let color=$('#projectSettingsForm input[name="color"]');color.setAttribute('aria-label','Color del proyecto');color.title='Color del proyecto';
   $('#projectSettingsForm textarea[name="description"]').placeholder='¿De qué trata este proyecto?';
   $('#project-panel-usuarios .project-settings-note').textContent='Elige quién puede acceder a este proyecto y qué puede hacer. Los cambios de acceso se guardan de inmediato.';
+  let deleteButton=document.createElement('button');deleteButton.type='button';deleteButton.className='task-delete column-delete-button';deleteButton.textContent='Eliminar proyecto';deleteButton.onclick=()=>confirmDeleteProject(project.id,deleteButton);$('#projectSettingsForm .dialog-actions').prepend(deleteButton);
   $('#projectSettingsForm').onsubmit=async e=>{e.preventDefault();try{await api('projects/update',{project_id:project.id,...Object.fromEntries(new FormData(e.target))});closeModal();await refresh();toast('Proyecto actualizado')}catch(err){toast(err.message)}};
+}
+async function confirmDeleteProject(id,button){
+  let project=data.projects.find(p=>p.id===id);if(active!==id||project?.role!=='admin')return;
+  button.disabled=true;let summary;
+  try{summary=await api('projects/'+id+'/deletion-summary')}catch(err){toast('No se pudieron contar las tareas: '+err.message);return}finally{button.disabled=false}
+  if(active!==id||!button.isConnected||data.projects.find(p=>p.id===id)?.role!=='admin')return;
+  let destinations=data.projects.filter(p=>p.id!==id&&['admin','editor'].includes(p.role)&&p.columns.length),dialog=document.createElement('dialog');
+  let group=(key,label)=>{let count=summary.counts[key];return `<fieldset><legend>${label}: ${count.exclusive+count.shared}</legend><p class="muted">${count.exclusive} solo en este proyecto; ${count.shared} también en otros.</p><label>Qué hacer<select name="${key}" required><option value="">Selecciona una opción</option><option value="delete">Eliminar las tareas exclusivas</option><option value="remove">Sacar del proyecto</option><option value="move" ${destinations.length?'':'disabled'}>Traspasar a otro proyecto</option></select></label></fieldset>`};
+  dialog.className='dialog confirm-column-delete';dialog.setAttribute('aria-labelledby','deleteProjectTitle');
+  dialog.innerHTML=`<form><h2 id="deleteProjectTitle">¿Eliminar «${esc(project.name)}»?</h2><p>El proyecto, sus columnas, automatizaciones y estadísticas se eliminarán permanentemente.</p>${group('open','Sin finalizar')}${group('done','Finalizadas')}<p class="muted">Las tareas compartidas nunca se borrarán. Eliminar tareas exclusivas también borra sus comentarios y adjuntos de forma irreversible. Si se elimina una tarea principal, sus subtareas conservadas quedarán independientes; en caso contrario, pueden heredar su proyecto. Los tipos y estados de este proyecto se cambiarán por un tipo base, conservando si están finalizadas.</p><label class="project-delete-destination" hidden>Proyecto de destino<select name="destination_id" disabled><option value="">Selecciona un proyecto</option>${destinations.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label><p class="column-delete-error" role="alert"></p><div class="dialog-actions"><button type="button" class="outline cancel-button" data-cancel>Cancelar</button><button type="submit" class="task-delete">Eliminar proyecto</button></div></form>`;
+  $('#modal').appendChild(dialog);let form=dialog.querySelector('form'),cancel=dialog.querySelector('[data-cancel]'),submit=dialog.querySelector('[type=submit]'),destination=form.querySelector('[name=destination_id]'),label=form.querySelector('.project-delete-destination'),error=dialog.querySelector('.column-delete-error');
+  function update(){let move=form.elements.open.value==='move'||form.elements.done.value==='move';destination.disabled=!move;destination.required=move;label.hidden=!move}
+  form.addEventListener('change',update);cancel.onclick=()=>dialog.close();dialog.addEventListener('close',()=>dialog.remove());dialog.addEventListener('cancel',e=>{if(submit.dataset.saving)e.preventDefault()});
+  form.onsubmit=async e=>{
+    e.preventDefault();let actions={open:form.elements.open.value,done:form.elements.done.value};if(!actions.open||!actions.done||(!destination.disabled&&!destination.value))return;
+    submit.disabled=cancel.disabled=true;submit.dataset.saving='true';error.textContent='';
+    try{await api('projects/delete',{project_id:id,snapshot_token:summary.token,actions,...(!destination.disabled?{destination_id:Number(destination.value)}:{})})}
+    catch(err){delete submit.dataset.saving;cancel.disabled=false;if(err.message.includes('Las tareas del proyecto cambiaron')){submit.dataset.stale='true';error.textContent=err.message;return}submit.disabled=false;error.textContent=err.message;return}
+    dialog.close();await closeModal(false,false);active=data.projects.find(p=>p.id!==id)?.id??0;setBoardUrl(active,true);
+    try{await refresh();toast('Proyecto eliminado')}catch(err){toast('Proyecto eliminado, pero no se pudo actualizar la vista')}
+  };
+  dialog.showModal();cancel.focus();
 }
 function setProjectSettingsTab(name){for(let tab of ['tablero','usuarios','tipos']){let selected=tab===name,button=$('#project-tab-'+tab),panel=$('#project-panel-'+tab);if(!button||!panel)return;button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;panel.hidden=!selected}}
 function projectSettingsKeydown(e){let names=['tablero','usuarios','tipos'],i=names.findIndex(name=>$('#project-tab-'+name).getAttribute('aria-selected')==='true');if(e.key==='ArrowRight')i=(i+1)%names.length;else if(e.key==='ArrowLeft')i=(i+names.length-1)%names.length;else if(e.key==='Home')i=0;else if(e.key==='End')i=names.length-1;else return;e.preventDefault();setProjectSettingsTab(names[i]);$('#project-tab-'+names[i]).focus()}

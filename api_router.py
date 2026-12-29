@@ -107,6 +107,12 @@ def register_api(app, services):
         response.headers['Cache-Control']='private, no-store'
         return response
 
+    @route('/projects/<int:project_id>/deletion-summary', snapshot=True)
+    def project_deletion_summary(c,u,b,project_id):
+        response=make_response(project_routes.project_deletion_summary(c,u,project_id))
+        response.headers['Cache-Control']='private, no-store'
+        return response
+
     @route('/tasks/<int:task_id>/children-summary', snapshot=True)
     def task_children_summary(c,u,b,task_id):
         if not can_task(c,u,task_id): return respond({'error':'Sin acceso'},403)
@@ -214,7 +220,7 @@ def register_api(app, services):
                          (now(),tid,u['id'])).rowcount: raise ValueError('Token no encontrado')
     for rule,handler,immediate,validate in (
         ('/workspace/update',workspace_routes.update_workspace,False,False),('/workspace/block',workspace_routes.block_user,True,True),('/workspace/delete-user',workspace_routes.delete_user,True,True),('/profile',workspace_routes.update_profile,False,False),('/users',workspace_routes.create_user,False,False),
-        ('/projects',project_routes.create_project,False,False),('/projects/update',project_routes.update_project,False,False),('/members',project_routes.change_member,False,False),('/columns',project_routes.create_column,False,False),('/columns/rename',project_routes.update_column,False,False),('/columns/update',project_routes.update_column,False,False),('/columns/reorder',project_routes.reorder_columns,False,False),('/columns/delete',project_routes.delete_column,True,False),
+        ('/projects',project_routes.create_project,False,False),('/projects/update',project_routes.update_project,False,False),('/projects/delete',project_routes.delete_project,True,True),('/members',project_routes.change_member,False,False),('/columns',project_routes.create_column,False,False),('/columns/rename',project_routes.update_column,False,False),('/columns/update',project_routes.update_column,False,False),('/columns/reorder',project_routes.reorder_columns,False,False),('/columns/delete',project_routes.delete_column,True,False),
         ('/tasks',task_routes.create_task,True,False),('/task-types',task_routes.create_task_type,False,False),('/task-types/default',task_routes.set_default_task_type,True,False),('/task-types/delete',task_routes.delete_task_type,True,True),('/task-types/update',task_routes.update_task_type,True,True),('/task/type-status',task_routes.change_task_type_status,True,False),
         ('/task/delete',task_routes.delete_task_request,False,False),('/task/update',task_routes.update_task,True,False),('/task/move',task_routes.move_task,True,False),('/task/project',task_routes.change_task_project,False,False),
         ('/comments',comment_routes.create_comment,False,False),('/comments/update',comment_routes.update_comment,False,False),
